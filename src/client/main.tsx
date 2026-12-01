@@ -35,7 +35,7 @@ import {
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, type ReaderChain } from './readerNetwork'
-import { clearReaderSession, readerAccessSession, readerCheckout, readerWallet } from './readerCheckout'
+import { clearReaderSession, readerAccessSession, readerCheckout, ReaderPaymentDeclinedError, readerWallet } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
 import { READER_ACCESS_VERSION } from '../shared/readerAccess'
 
@@ -1719,6 +1719,10 @@ function Reader (): JSX.Element {
       renderImage(image, false)
     } catch (err) {
       if (signal.aborted || isAbortError(err)) return
+      if (err instanceof ReaderPaymentDeclinedError) {
+        setMessage(err.message)
+        return
+      }
       const pending = currentPage > 1 && paymentPending()
       setPaymentUnconfirmed(pending)
       const profileSwitch = currentPage > 1 && !buying && readerWalletIsSwitchingProfiles(err)

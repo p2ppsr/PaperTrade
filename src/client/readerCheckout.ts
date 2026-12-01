@@ -3,6 +3,12 @@ import type { ReaderChain } from './readerNetwork'
 
 type CreateAction = WalletInterface['createAction']
 
+export class ReaderPaymentDeclinedError extends Error {
+  constructor () {
+    super('Purchase canceled. Nothing was sent.')
+  }
+}
+
 interface ReaderScope {
   chain: ReaderChain
   profile: string
@@ -80,8 +86,13 @@ export function readerCheckout (
         outputs: [{ ...recipient, outputDescription: `PaperTrade page ${pageNumber} purchase` }]
       }, originator)
     } catch (error) {
-      // The wallet explicitly declined authorization before sending.
-      if (error instanceof Error && 'code' in error && error.code === 'ERR_PERMISSION_DENIED') cancelPayment()
+      if (error instanceof Error && (
+        ('code' in error && error.code === 'ERR_PERMISSION_DENIED') ||
+        ('permissionDenied' in error && error.permissionDenied === true)
+      )) {
+        cancelPayment()
+        throw new ReaderPaymentDeclinedError()
+      }
       throw error
     }
   }

@@ -3,7 +3,7 @@ import { createAuthMiddleware } from '@bsv/auth-express-middleware'
 import { PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk'
 import express from 'express'
 import { describe, expect, it, vi } from 'vitest'
-import { clearReaderSession, readerAccessSession, readerCheckout, readerWallet } from './readerCheckout'
+import { clearReaderSession, readerAccessSession, readerCheckout, ReaderPaymentDeclinedError, readerWallet } from './readerCheckout'
 import { checkReaderNetwork, readerWalletIsSwitchingProfiles } from './readerNetwork'
 
 const requestedPayment = {
@@ -135,16 +135,27 @@ describe('Reader checkout', () => {
     expect(createAction).not.toHaveBeenCalled()
   })
 
-  it('keeps the original attempt on an unknown result and clears a definite denial', async () => {
-    const denied = Object.assign(new Error('Permission denied.'), { code: 'ERR_PERMISSION_DENIED' })
-    const deniedCreate = vi.fn().mockRejectedValue(denied)
-    const lostCreate = vi.fn().mockRejectedValue(new Error('Response lost'))
-    const clearDenied = vi.fn()
-    const clearLost = vi.fn()
-    const signal = new AbortController().signal
-    await expect(readerCheckout(25, 2, signal, vi.fn(), clearDenied)(deniedCreate)(requestedPayment)).rejects.toBe(denied)
-    await expect(readerCheckout(25, 2, signal, vi.fn(), clearLost)(lostCreate)(requestedPayment)).rejects.toThrow('Response lost')
-    expect(clearDenied).toHaveBeenCalledOnce()
-    expect(clearLost).not.toHaveBeenCalled()
-  })
+  it.each([{ code: 'ERR_PERMISSION_DENIED' }, { code: 1, permissionDenied: true }])(
+    'clears the attempt only after the wallet declined before signing (%j)', async (fields) => {
+      const denied = Object.assign(new Error('Permission denied.'), fields)
+      const create = vi.fn().mockRejectedValue(denied)
+      const clear = vi.fn()
+      const authorize = readerCheckout(25, 2, new AbortController().signal, vi.fn(), clear)
+      await expect(authorize(create)(requestedPayment)).rejects.toBeInstanceOf(ReaderPaymentDeclinedError)
+      expect(clear).toHaveBeenCalledOnce()
+      await expect(authorize(create)(requestedPayment)).rejects.toThrow('already has a payment request')
+      expect(create).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.each([{}, { code: 1 }, { code: 1, permissionDenied: false }, { code: 1, permissionDenied: 'true' }])(
+    'keeps the original attempt when failure could have happened after sending (%j)', async (fields) => {
+      const unknown = Object.assign(new Error('Permission denied.'), fields)
+      const create = vi.fn().mockRejectedValue(unknown)
+      const clear = vi.fn()
+      const authorize = readerCheckout(25, 2, new AbortController().signal, vi.fn(), clear)
+      await expect(authorize(create)(requestedPayment)).rejects.toBe(unknown)
+      expect(clear).not.toHaveBeenCalled()
+    }
+  )
 })
