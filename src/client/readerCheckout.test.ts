@@ -136,6 +136,28 @@ describe('Reader checkout', () => {
     expect(createAction).not.toHaveBeenCalled()
   })
 
+  it('reports approved payment only after active checkout receives signed bytes', async () => {
+    const approved = vi.fn()
+    const authorize = (signal: AbortSignal): ReturnType<typeof readerCheckout> =>
+      readerCheckout(25, 2, signal, vi.fn(), vi.fn(), approved)
+    const controller = new AbortController()
+    const unsigned = { signableTransaction: { reference: 'draft', tx: [1] } }
+    const signed = { txid: 'receipt', tx: [1] }
+    await expect(authorize(controller.signal)(vi.fn().mockResolvedValue(unsigned))(requestedPayment)).resolves.toBe(unsigned)
+    expect(approved).not.toHaveBeenCalled()
+    const interrupted = new AbortController()
+    await expect(authorize(interrupted.signal)(async () => {
+      interrupted.abort()
+      return signed
+    })(requestedPayment)).resolves.toBe(signed)
+    expect(approved).not.toHaveBeenCalled()
+    await expect(authorize(controller.signal)(async () => {
+      expect(approved).not.toHaveBeenCalled()
+      return signed
+    })(requestedPayment)).resolves.toBe(signed)
+    expect(approved).toHaveBeenCalledOnce()
+  })
+
   it.each([{ code: 'ERR_PERMISSION_DENIED' }, { code: 1, permissionDenied: true }])(
     'clears the attempt only after the wallet declined before signing (%j)', async (fields) => {
       const denied = Object.assign(new Error('Permission denied.'), fields)

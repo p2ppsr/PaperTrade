@@ -67,7 +67,8 @@ export function readerCheckout (
   pageNumber: number,
   signal: AbortSignal,
   startPayment: () => void,
-  cancelPayment: () => void
+  cancelPayment: () => void,
+  paymentApproved?: () => void
 ): (create: CreateAction) => CreateAction {
   let requested = false
   return create => async (args, originator) => {
@@ -79,8 +80,9 @@ export function readerCheckout (
     }
     startPayment()
     requested = true
+    let result: Awaited<ReturnType<CreateAction>>
     try {
-      return await create({
+      result = await create({
         ...args,
         description: `Unlock PaperTrade page ${pageNumber}`,
         outputs: [{ ...recipient, outputDescription: `PaperTrade page ${pageNumber} purchase` }]
@@ -96,5 +98,7 @@ export function readerCheckout (
       }
       throw error
     }
+    if (result.tx != null && result.tx.length > 0 && !signal.aborted) paymentApproved?.()
+    return result
   }
 }

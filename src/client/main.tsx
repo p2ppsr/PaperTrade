@@ -1533,6 +1533,7 @@ function Reader (): JSX.Element {
   const [message, setMessage] = useState('Loading page...')
   const [isLoading, setIsLoading] = useState(true)
   const [quotedPrice, setQuotedPrice] = useState<{ sats: number, chain: ReaderChain } | null>(null)
+  const [paymentApproved, setPaymentApproved] = useState(false)
   const [paymentUnconfirmed, setPaymentUnconfirmed] = useState(false)
   const [readOnlyWalletHelp, setReadOnlyWalletHelp] = useState(false)
   const readerRequest = useRef<AbortController | null>(null)
@@ -1653,12 +1654,13 @@ function Reader (): JSX.Element {
         if (pendingKey == null) throw new Error('Check access with the wallet you want to use.')
         if (paymentPending()) throw new Error('Check access for the original payment.')
         window.localStorage.setItem(pendingKey, '1')
-      }, clearPaymentPending)
+      }, clearPaymentPending, () => setPaymentApproved(true))
     const renderImage = (image: ReaderPageImage, cacheHit: boolean): void => {
       if (image.accessMode === 'owned' || image.accessMode === 'paid') clearPaymentPending()
       setImageUrl(image.src)
       setPageText(image.text)
       setMessage('')
+      setPaymentApproved(false)
       setPaymentUnconfirmed(false)
       const event = buildReaderPageLoadedTelemetry({
         publicationId: id,
@@ -1680,6 +1682,7 @@ function Reader (): JSX.Element {
     setPageText('')
     setSpeechMessage('')
     setQuotedPrice(null)
+    setPaymentApproved(false)
     setPaymentUnconfirmed(false)
     setReadOnlyWalletHelp(false)
     setMessage(currentPage === 1 ? 'Loading page…' : buying ? 'Waiting for your wallet…' : 'Checking access…')
@@ -1718,7 +1721,8 @@ function Reader (): JSX.Element {
       if (currentPage === 1) rememberReaderPageImage(id, currentPage, image)
       renderImage(image, false)
     } catch (err) {
-      if (signal.aborted || isAbortError(err)) return
+      if (signal.aborted || (!buying && isAbortError(err))) return
+      setPaymentApproved(false)
       if (err instanceof ReaderPaymentDeclinedError) {
         setMessage(err.message)
         return
@@ -1764,6 +1768,7 @@ function Reader (): JSX.Element {
       setPageText('')
       setSpeechMessage('')
       setQuotedPrice(null)
+      setPaymentApproved(false)
       setPaymentUnconfirmed(false)
       setReadOnlyWalletHelp(false)
       setIsLoading(false)
@@ -1779,7 +1784,8 @@ function Reader (): JSX.Element {
   }, [currentPage, stopSpeech])
 
   const showAccessCheck = currentPage > 1 && imageUrl == null
-  const showStatus = message !== '' && !isWalletHelpMessage(message)
+  const readerStatus = paymentApproved ? 'Payment approved. Finish any free checks in your wallet.' : message
+  const showStatus = readerStatus !== '' && (paymentApproved || !isWalletHelpMessage(readerStatus))
 
   return (
     <section className='reader'>
@@ -1798,12 +1804,12 @@ function Reader (): JSX.Element {
         </div>
       )}
       {speechMessage !== '' && <p className='empty' role='status'>{speechMessage}</p>}
-      {!showAccessCheck && showStatus && <p className='empty' role='status'>{message}</p>}
+      {!showAccessCheck && showStatus && <p className='empty' role='status'>{readerStatus}</p>}
       {showAccessCheck && (
         <div className='reader-access'>
-          {showStatus && <p role='status'>{message}</p>}
+          {showStatus && <p role='status'>{readerStatus}</p>}
           {quotedPrice != null && (
-            <p>Page price {quotedPrice.sats.toLocaleString()} {quotedPrice.chain === 'main' ? 'sats' : 'test sats'}. Review the total and any fees in your wallet.</p>
+            <p>Page price {quotedPrice.sats.toLocaleString()} {quotedPrice.chain === 'main' ? 'sats' : 'test sats'}. Review the total and any fees in your wallet. Free checks may follow payment.</p>
           )}
           <div className='reader-controls'>
             <button
