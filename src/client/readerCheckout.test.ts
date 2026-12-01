@@ -105,13 +105,24 @@ describe('Reader checkout', () => {
   it('authorizes the quoted amount once even if checkout creates a new client', async () => {
     const create = vi.fn().mockResolvedValue({ txid: 'receipt' })
     const started = vi.fn()
-    const authorized = readerCheckout(25, new AbortController().signal, started, vi.fn())
+    const authorized = readerCheckout(25, 2, new AbortController().signal, started, vi.fn())
     const changedQuote = { ...requestedPayment, outputs: [{ ...requestedPayment.outputs[0], satoshis: 26 }] }
     await expect(authorized(create)(changedQuote)).rejects.toThrow('price changed')
     expect(create).not.toHaveBeenCalled()
-    await expect(authorized(create)(requestedPayment)).resolves.toEqual({ txid: 'receipt' })
+    const original = {
+      ...requestedPayment,
+      description: 'HTTP request payment',
+      options: { acceptDelayedBroadcast: false, randomizeOutputs: false },
+      labels: ['papertrade']
+    }
+    await expect(authorized(create)(original, 'papertrade.example')).resolves.toEqual({ txid: 'receipt' })
     await expect(authorized(create)(requestedPayment)).rejects.toThrow('already has a payment request')
     expect(create).toHaveBeenCalledTimes(1)
+    expect(create).toHaveBeenCalledWith({
+      ...original,
+      description: 'Unlock PaperTrade page 2',
+      outputs: [{ ...original.outputs[0], outputDescription: 'PaperTrade page 2 purchase' }]
+    }, 'papertrade.example')
     expect(started).toHaveBeenCalledTimes(1)
   })
 
@@ -131,8 +142,8 @@ describe('Reader checkout', () => {
     const clearDenied = vi.fn()
     const clearLost = vi.fn()
     const signal = new AbortController().signal
-    await expect(readerCheckout(25, signal, vi.fn(), clearDenied)(deniedCreate)(requestedPayment)).rejects.toBe(denied)
-    await expect(readerCheckout(25, signal, vi.fn(), clearLost)(lostCreate)(requestedPayment)).rejects.toThrow('Response lost')
+    await expect(readerCheckout(25, 2, signal, vi.fn(), clearDenied)(deniedCreate)(requestedPayment)).rejects.toBe(denied)
+    await expect(readerCheckout(25, 2, signal, vi.fn(), clearLost)(lostCreate)(requestedPayment)).rejects.toThrow('Response lost')
     expect(clearDenied).toHaveBeenCalledOnce()
     expect(clearLost).not.toHaveBeenCalled()
   })

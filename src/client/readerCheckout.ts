@@ -58,6 +58,7 @@ export function readerWallet (
 
 export function readerCheckout (
   priceSats: number,
+  pageNumber: number,
   signal: AbortSignal,
   startPayment: () => void,
   cancelPayment: () => void
@@ -66,13 +67,18 @@ export function readerCheckout (
   return create => async (args, originator) => {
     signal.throwIfAborted()
     if (requested) throw new Error('This page already has a payment request.')
-    if (args.outputs?.length !== 1 || args.outputs[0].satoshis !== priceSats) {
+    const [recipient] = args.outputs ?? []
+    if (args.outputs?.length !== 1 || recipient.satoshis !== priceSats) {
       throw new Error('The page price changed. Check access to review the current price.')
     }
     startPayment()
     requested = true
     try {
-      return await create(args, originator)
+      return await create({
+        ...args,
+        description: `Unlock PaperTrade page ${pageNumber}`,
+        outputs: [{ ...recipient, outputDescription: `PaperTrade page ${pageNumber} purchase` }]
+      }, originator)
     } catch (error) {
       // The wallet explicitly declined authorization before sending.
       if (error instanceof Error && 'code' in error && error.code === 'ERR_PERMISSION_DENIED') cancelPayment()

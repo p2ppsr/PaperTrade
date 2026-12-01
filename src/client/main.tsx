@@ -1649,7 +1649,7 @@ function Reader (): JSX.Element {
     }
     const authorizedCheckout = purchasePrice == null
       ? undefined
-      : readerCheckout(purchasePrice, signal, () => {
+      : readerCheckout(purchasePrice, currentPage, signal, () => {
         if (pendingKey == null) throw new Error('Check access with the wallet you want to use.')
         if (paymentPending()) throw new Error('Check access for the original payment.')
         window.localStorage.setItem(pendingKey, '1')
@@ -1723,7 +1723,7 @@ function Reader (): JSX.Element {
       setPaymentUnconfirmed(pending)
       const profileSwitch = currentPage > 1 && !buying && readerWalletIsSwitchingProfiles(err)
       const nextMessage = profileSwitch
-        ? 'Wait for your wallet to finish switching profiles. Checking access is free.'
+        ? 'Your wallet is getting ready. Checking access is free.'
         : friendlyErrorMessage(err, 'Unable to load page')
       const declined = err instanceof Error && 'code' in err && err.code === 'ERR_PERMISSION_DENIED'
       const helpInline = currentPage > 1 && !buying && (declined || isWalletHelpMessage(nextMessage))
@@ -1774,6 +1774,9 @@ function Reader (): JSX.Element {
     }
   }, [currentPage, stopSpeech])
 
+  const showAccessCheck = currentPage > 1 && imageUrl == null
+  const showStatus = message !== '' && !isWalletHelpMessage(message)
+
   return (
     <section className='reader'>
       <div className='reader-toolbar'>
@@ -1791,28 +1794,31 @@ function Reader (): JSX.Element {
         </div>
       )}
       {speechMessage !== '' && <p className='empty' role='status'>{speechMessage}</p>}
-      {message !== '' && !isWalletHelpMessage(message) && <p className='empty' role='status'>{message}</p>}
-      {paymentUnconfirmed && <p>Check the original payment in your wallet activity, then check access again.</p>}
-      {currentPage > 1 && imageUrl == null && (
-        <div className='reader-controls'>
-          <button
-            className={quotedPrice == null ? 'button' : 'button secondary'} type='button' disabled={isLoading}
-            onClick={() => { void loadPage({ recheckIdentity: true }) }}
-          >
-            Check access
-          </button>
-          {!isLoading && quotedPrice != null && (
-            <button
-              className='button' type='button'
-              onClick={() => { void loadPage({ purchasePrice: quotedPrice.sats }) }}
-            >
-              Review purchase
-            </button>
+      {!showAccessCheck && showStatus && <p className='empty' role='status'>{message}</p>}
+      {showAccessCheck && (
+        <div className='reader-access'>
+          {showStatus && <p role='status'>{message}</p>}
+          {quotedPrice != null && (
+            <p>Page price {quotedPrice.sats.toLocaleString()} {quotedPrice.chain === 'main' ? 'sats' : 'test sats'}. Review the total and any fees in your wallet.</p>
           )}
+          <div className='reader-controls'>
+            <button
+              className={quotedPrice == null ? 'button' : 'button secondary'} type='button' disabled={isLoading}
+              onClick={() => { void loadPage({ recheckIdentity: true }) }}
+            >
+              Check access
+            </button>
+            {!isLoading && quotedPrice != null && (
+              <button
+                className='button' type='button'
+                onClick={() => { void loadPage({ purchasePrice: quotedPrice.sats }) }}
+              >
+                Review purchase
+              </button>
+            )}
+          </div>
+          {paymentUnconfirmed && <p>Check the original payment in your wallet activity, then check access again.</p>}
         </div>
-      )}
-      {quotedPrice != null && (
-        <p>Page price {quotedPrice.sats.toLocaleString()} {quotedPrice.chain === 'main' ? 'sats' : 'test sats'}. Review the total and any fees in your wallet.</p>
       )}
       <WalletHelp
         message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined}

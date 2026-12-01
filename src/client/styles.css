@@ -485,7 +485,24 @@ h1 {
   word-break: break-word;
 }
 
-.reader > .reader-controls {
+.reader-access {
+  background: var(--pt-surface);
+  border: 1px solid var(--pt-border);
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+  max-width: min(100%, 34rem);
+  min-width: 0;
+  padding: 12px;
+  text-align: center;
+}
+
+.reader-access p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.reader-access .reader-controls {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -493,7 +510,7 @@ h1 {
   margin: 0;
 }
 
-.reader > .reader-controls button {
+.reader-access button {
   min-height: 44px;
 }
 
