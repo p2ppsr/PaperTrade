@@ -35,6 +35,7 @@ import {
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, readPaperTradeServerChain } from './readerNetwork'
+import { readerCheckout, readerWallet } from './readerCheckout'
 
 type WalletSubstrate = 'auto' | 'json-api' | 'secure-json-api' | 'react-native' | 'Cicada' | 'XDM' | 'window.CWI'
 
@@ -434,7 +435,14 @@ function isAbortError (err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError'
 }
 
-async function authFetch (url: string, init?: RequestInit, action = 'complete this wallet request'): Promise<Response> {
+type WalletRequestOptions = RequestInit & { paymentRetryAttempts?: number }
+
+async function authFetch (
+  url: string,
+  init?: WalletRequestOptions,
+  action = 'complete this wallet request',
+  fetchClient = getAuthFetch
+): Promise<Response> {
   const request = async (): Promise<Response> => {
     const startedAt = performance.now()
     const requestUrl = absoluteRequestUrl(url)
@@ -447,7 +455,7 @@ async function authFetch (url: string, init?: RequestInit, action = 'complete th
     activeWalletRequestContextToken = contextToken
     activeWalletRequestContext = { method, url: new URL(requestUrl).pathname, action }
     try {
-      const fetcher = getAuthFetch()
+      const fetcher = fetchClient()
       postSignal('wallet.prompt_shown', {
         surface: 'wallet',
         tags: [`action:${tagValue(action)}`, `method:${method.toLowerCase()}`],
@@ -547,11 +555,6 @@ async function withWalletTelemetryContext<T> (context: Record<string, unknown>, 
   }
 }
 
-async function protectedPageFetch (url: string, signal?: AbortSignal): Promise<Response> {
-  await assertPaperTradeWalletNetwork(await readPaperTradeServerChain(signal), getWallet())
-  return await authFetch(url, signal == null ? undefined : { signal }, 'load paid page access')
-}
-
 function withFormatJson (url: string): string {
   return `${url}${url.includes('?') ? '&' : '?'}format=json`
 }
@@ -586,9 +589,34 @@ function cachedReaderPageImage (publicationId: string, pageNumber: number): Read
   return image
 }
 
-async function pageFetch (url: string, pageNumber: number, signal?: AbortSignal): Promise<Response> {
-  if (pageNumber === 1) return await fetch(withFormatJson(url), signal == null ? undefined : { signal })
-  return await protectedPageFetch(withFormatJson(url), signal)
+async function pageFetch (
+  url: string,
+  pageNumber: number,
+  signal: AbortSignal,
+  authorize?: ReturnType<typeof readerCheckout>
+): Promise<Response> {
+  const pageUrl = withFormatJson(url)
+  if (pageNumber === 1) return await fetch(pageUrl, { signal })
+  const chain = await readPaperTradeServerChain(signal)
+  await assertPaperTradeWalletNetwork(chain, getWallet())
+  signal.throwIfAborted()
+  const purchase = authorize != null
+  return await authFetch(purchase ? pageUrl : `${pageUrl}&purchase=check`,
+    { signal, paymentRetryAttempts: 1 },
+    purchase ? 'unlock this page' : 'check access to this page',
+    () => {
+      const wallet = getWallet()
+      const authorizeOnCurrentChain = authorize == null
+        ? undefined
+        : (create: typeof wallet.createAction) => {
+            const createPayment = authorize(create)
+            return async (...args: Parameters<typeof create>) => {
+              await assertPaperTradeWalletNetwork(chain, wallet)
+              return await createPayment(...args)
+            }
+          }
+      return new AuthFetch(readerWallet(wallet, authorizeOnCurrentChain), undefined, undefined, WALLET_ORIGINATOR)
+    })
 }
 
 async function responseToPageImage (res: Response, fallbackMessage: string, expectJson = false, signal?: AbortSignal): Promise<ReaderPageImage> {
@@ -1428,12 +1456,15 @@ function ReaderSettings (): JSX.Element {
   )
 }
 
-function Reader ({ status }: { status: Status | null }): JSX.Element {
+function Reader (): JSX.Element {
   const { id = '', pageNumber = '1' } = useParams()
   const currentPage = Number(pageNumber)
   const [imageUrl, setImageUrl] = useState<string | null>(null)
   const [message, setMessage] = useState('Loading page...')
   const [isLoading, setIsLoading] = useState(true)
+  const [quotedPrice, setQuotedPrice] = useState<number | null>(null)
+  const [paymentUnconfirmed, setPaymentUnconfirmed] = useState(false)
+  const readerRequest = useRef<AbortController | null>(null)
   const [pageText, setPageText] = useState('')
   const [speechState, setSpeechState] = useState<'idle' | 'speaking' | 'paused'>('idle')
   const [speechMessage, setSpeechMessage] = useState('')
@@ -1501,6 +1532,10 @@ function Reader ({ status }: { status: Status | null }): JSX.Element {
     if (speechSupported) window.speechSynthesis.cancel()
   }, [speechSupported])
 
+  useEffect(() => () => {
+    if (currentPage > 1 && imageUrl?.startsWith('blob:') === true) URL.revokeObjectURL(imageUrl)
+  }, [currentPage, imageUrl])
+
   useEffect(() => {
     const pageKey = `${id}:${currentPage}`
     if (!preferences.autoRead || pageText === '' || isLoading || lastAutoReadPage.current === pageKey) return
@@ -1516,22 +1551,32 @@ function Reader ({ status }: { status: Status | null }): JSX.Element {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
   }, [id, currentPage])
 
-  useEffect(() => {
-    let live = true
+  const loadPage = useCallback(async (purchasePrice?: number): Promise<void> => {
+    const buying = purchasePrice != null
+    if (buying && readerRequest.current != null) return
+    readerRequest.current?.abort()
     const controller = new AbortController()
-    let walletWaitTimer: number | undefined
-    const clearWalletWaitTimer = (): void => {
-      if (walletWaitTimer != null) {
-        window.clearTimeout(walletWaitTimer)
-        walletWaitTimer = undefined
-      }
+    readerRequest.current = controller
+    const { signal } = controller
+    const pendingKey = `papertrade.pendingPagePayment:${id}:${currentPage}`
+    const paymentPending = (): boolean => {
+      try { return window.localStorage.getItem(pendingKey) != null } catch { return false }
     }
+    const clearPaymentPending = (): void => {
+      try { window.localStorage.removeItem(pendingKey) } catch {}
+    }
+    const authorizedCheckout = purchasePrice == null
+      ? undefined
+      : readerCheckout(purchasePrice, signal, () => {
+        if (paymentPending()) throw new Error('Check access for the original payment.')
+        window.localStorage.setItem(pendingKey, '1')
+      }, clearPaymentPending)
     const renderImage = (image: ReaderPageImage, cacheHit: boolean): void => {
-      clearWalletWaitTimer()
+      if (image.accessMode === 'owned' || image.accessMode === 'paid') clearPaymentPending()
       setImageUrl(image.src)
       setPageText(image.text)
       setMessage('')
-      setIsLoading(false)
+      setPaymentUnconfirmed(false)
       const event = buildReaderPageLoadedTelemetry({
         publicationId: id,
         pageNumber: currentPage,
@@ -1546,53 +1591,64 @@ function Reader ({ status }: { status: Status | null }): JSX.Element {
         )
       }
     }
+
     setImageUrl(null)
     stopSpeech()
     setPageText('')
     setSpeechMessage('')
-    setMessage(currentPage > 1 ? 'Unlocking page...' : 'Loading page...')
+    setQuotedPrice(null)
+    setPaymentUnconfirmed(false)
+    setMessage(currentPage === 1 ? 'Loading page…' : buying ? 'Waiting for your wallet…' : 'Checking access…')
     setIsLoading(true)
-    const cachedImage = cachedReaderPageImage(id, currentPage)
-    if (cachedImage != null) {
-      renderImage(cachedImage, true)
-      return () => {
-        live = false
-        clearWalletWaitTimer()
+    try {
+      const cachedImage = currentPage === 1 ? cachedReaderPageImage(id, currentPage) : undefined
+      if (cachedImage != null) {
+        renderImage(cachedImage, true)
+        return
+      }
+      if (currentPage > 1) {
+        const event = buildPaidPageAccessStartedTelemetry(id, currentPage)
+        postSignal(event.name, usercomMetadata(event))
+      }
+      const res = await pageFetch(`${API}/publications/${id}/pages/${currentPage}`, currentPage, signal, authorizedCheckout)
+      signal.throwIfAborted()
+      if (!buying && currentPage > 1 && res.status === 409) {
+        const locked = await res.clone().json().catch(() => null)
+        if (locked?.code === 'PAGE_LOCKED') {
+          signal.throwIfAborted()
+          const pending = paymentPending()
+          const price: unknown = locked.priceSats
+          setPaymentUnconfirmed(pending)
+          setMessage(pending ? 'We couldn’t confirm access yet.' : 'This page is locked.')
+          if (!pending && typeof price === 'number' && Number.isSafeInteger(price) && price > 0) setQuotedPrice(price)
+          return
+        }
+      }
+      if (currentPage > 1) setMessage('Loading rendered page…')
+      const image = await responseToPageImage(res, 'Page request failed', currentPage > 1, signal)
+      signal.throwIfAborted()
+      if (currentPage === 1) rememberReaderPageImage(id, currentPage, image)
+      renderImage(image, false)
+    } catch (err) {
+      if (signal.aborted || isAbortError(err)) return
+      const pending = currentPage > 1 && paymentPending()
+      setPaymentUnconfirmed(pending)
+      const nextMessage = friendlyErrorMessage(err, 'Unable to load page')
+      setMessage(pending ? 'We couldn’t confirm access yet.' : nextMessage)
+      const eventName = currentPage === 1 ? 'reader.first_page_failed' : 'reader.paid_page_failed'
+      postSignal(eventName, usercomMetadata({ name: eventName, surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, message: nextMessage } }))
+    } finally {
+      if (readerRequest.current === controller) {
+        readerRequest.current = null
+        if (!signal.aborted) setIsLoading(false)
       }
     }
-    if (currentPage > 1) {
-      const event = buildPaidPageAccessStartedTelemetry(id, currentPage)
-      postSignal(event.name, usercomMetadata(event))
-      walletWaitTimer = window.setTimeout(() => {
-        if (live) setMessage('Unlocking page...')
-      }, 3000)
-    }
-    void pageFetch(`${API}/publications/${id}/pages/${currentPage}`, currentPage, controller.signal)
-      .then(async res => {
-        clearWalletWaitTimer()
-        if (live && currentPage > 1) setMessage('Loading rendered page...')
-        return await responseToPageImage(res, 'Page request failed', currentPage > 1, controller.signal)
-      })
-      .then(image => {
-        if (!live) return
-        rememberReaderPageImage(id, currentPage, image)
-        renderImage(image, false)
-      })
-      .catch(err => {
-        if (!live || isAbortError(err)) return
-        clearWalletWaitTimer()
-        const nextMessage = friendlyErrorMessage(err, 'Unable to load page')
-        setMessage(nextMessage)
-        setIsLoading(false)
-        const eventName = currentPage === 1 ? 'reader.first_page_failed' : 'reader.paid_page_failed'
-        postSignal(eventName, usercomMetadata({ name: eventName, surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, message: nextMessage } }))
-      })
-    return () => {
-      live = false
-      controller.abort()
-      clearWalletWaitTimer()
-    }
   }, [id, currentPage, stopSpeech])
+
+  useEffect(() => {
+    void loadPage()
+    return () => { readerRequest.current?.abort(); readerRequest.current = null }
+  }, [loadPage])
 
   return (
     <section className='reader'>
@@ -1601,15 +1657,25 @@ function Reader ({ status }: { status: Status | null }): JSX.Element {
         <span>Page {currentPage}</span>
         <button type='button' disabled={isLoading} onClick={() => { void navigate(`/read/${id}/${currentPage + 1}`) }}>Next</button>
       </div>
-      <div className='audio-toolbar' aria-label='Audio reader controls'>
-        <button type='button' disabled={isLoading || pageText === '' || speechState === 'speaking'} onClick={speakPage}><Play size={18} /> Read aloud</button>
-        {speechState === 'speaking' && <button type='button' className='secondary' onClick={() => { window.speechSynthesis.pause(); setSpeechState('paused') }}><Pause size={18} /> Pause</button>}
-        {speechState === 'paused' && <button type='button' className='secondary' onClick={() => { window.speechSynthesis.resume(); setSpeechState('speaking') }}><Play size={18} /> Resume</button>}
-        <button type='button' className='secondary' disabled={speechState === 'idle'} onClick={stopSpeech}><Square size={16} /> Stop</button>
-        <Link to='/settings'><Settings size={18} /> Audio settings</Link>
-      </div>
+      {imageUrl != null && (
+        <div className='audio-toolbar' aria-label='Audio reader controls'>
+          <button type='button' disabled={isLoading || pageText === '' || speechState === 'speaking'} onClick={speakPage}><Play size={18} /> Read aloud</button>
+          {speechState === 'speaking' && <button type='button' className='secondary' onClick={() => { window.speechSynthesis.pause(); setSpeechState('paused') }}><Pause size={18} /> Pause</button>}
+          {speechState === 'paused' && <button type='button' className='secondary' onClick={() => { window.speechSynthesis.resume(); setSpeechState('speaking') }}><Play size={18} /> Resume</button>}
+          <button type='button' className='secondary' disabled={speechState === 'idle'} onClick={stopSpeech}><Square size={16} /> Stop</button>
+          <Link to='/settings'><Settings size={18} /> Audio settings</Link>
+        </div>
+      )}
       {speechMessage !== '' && <p className='empty' role='status'>{speechMessage}</p>}
-      {message !== '' && !isWalletHelpMessage(message) && <p className='empty'>{message}</p>}
+      {message !== '' && !isWalletHelpMessage(message) && <p className='empty' role='status'>{message}</p>}
+      {paymentUnconfirmed && <p>Check the original payment in your wallet activity, then check access again.</p>}
+      {currentPage > 1 && !isLoading && imageUrl == null && (
+        <div className='reader-controls'>
+          <button className={quotedPrice == null ? 'button' : 'button secondary'} type='button' onClick={() => { void loadPage() }}>Check access</button>
+          {quotedPrice != null && <button className='button' type='button' onClick={() => { void loadPage(quotedPrice) }}>Unlock for {quotedPrice} sats</button>}
+        </div>
+      )}
+      {quotedPrice != null && <p>Review fees in your wallet before paying.</p>}
       <WalletHelp message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined} />
       {imageUrl != null && <img className='page-image' src={imageUrl} alt={`Rendered page ${currentPage}`} />}
       {pageText !== '' && <details className='page-text'><summary>Accessible page text</summary><p>{pageText}</p></details>}
@@ -2579,7 +2645,7 @@ function AppRoutes ({ status, refresh }: { status: Status | null, refresh: () =>
       <Routes>
         <Route path='/' element={<Newsstand status={status} />} />
         <Route path='/publication/:id' element={<PublicationDetail status={status} />} />
-        <Route path='/read/:id/:pageNumber' element={<Reader status={status} />} />
+        <Route path='/read/:id/:pageNumber' element={<Reader />} />
         <Route path='/settings' element={<ReaderSettings />} />
         <Route path='/author' element={<Author status={status} />} />
         <Route path='/author/read/:id/:pageNumber' element={<AuthorPreview />} />

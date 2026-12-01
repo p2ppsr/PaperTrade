@@ -1,0 +1,45 @@
+import type { WalletInterface } from '@bsv/sdk'
+import { describe, expect, it, vi } from 'vitest'
+import { readerCheckout, readerWallet } from './readerCheckout'
+
+const requestedPayment = {
+  description: 'Unlock the page',
+  outputs: [{ satoshis: 25, lockingScript: '51', outputDescription: 'Page payment' }]
+}
+
+describe('Reader checkout', () => {
+  it('lets an access check authenticate but never create a payment', async () => {
+    const createAction = vi.fn()
+    const getNetwork = vi.fn().mockResolvedValue({ network: 'testnet' })
+    const wallet = readerWallet({ createAction, getNetwork } as unknown as WalletInterface)
+    await expect(wallet.getNetwork({})).resolves.toEqual({ network: 'testnet' })
+    await expect(wallet.createAction(requestedPayment)).rejects.toThrow('Checking access does not allow a payment.')
+    expect(createAction).not.toHaveBeenCalled()
+  })
+
+  it('authorizes the quoted amount once even if checkout creates a new client', async () => {
+    const create = vi.fn().mockResolvedValue({ txid: 'receipt' })
+    const started = vi.fn()
+    const authorized = readerCheckout(25, new AbortController().signal, started, vi.fn())
+    const changedQuote = { ...requestedPayment, outputs: [{ ...requestedPayment.outputs[0], satoshis: 26 }] }
+    await expect(authorized(create)(changedQuote)).rejects.toThrow('price changed')
+    expect(create).not.toHaveBeenCalled()
+    await expect(authorized(create)(requestedPayment)).resolves.toEqual({ txid: 'receipt' })
+    await expect(authorized(create)(requestedPayment)).rejects.toThrow('already has a payment request')
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(started).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the original attempt on an unknown result and clears a definite denial', async () => {
+    const denied = Object.assign(new Error('Permission denied.'), { code: 'ERR_PERMISSION_DENIED' })
+    const deniedCreate = vi.fn().mockRejectedValue(denied)
+    const lostCreate = vi.fn().mockRejectedValue(new Error('Response lost'))
+    const clearDenied = vi.fn()
+    const clearLost = vi.fn()
+    const signal = new AbortController().signal
+    await expect(readerCheckout(25, signal, vi.fn(), clearDenied)(deniedCreate)(requestedPayment)).rejects.toBe(denied)
+    await expect(readerCheckout(25, signal, vi.fn(), clearLost)(lostCreate)(requestedPayment)).rejects.toThrow('Response lost')
+    expect(clearDenied).toHaveBeenCalledOnce()
+    expect(clearLost).not.toHaveBeenCalled()
+  })
+})

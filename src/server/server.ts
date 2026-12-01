@@ -1330,9 +1330,10 @@ async function createApp (): Promise<express.Express> {
         paidPagePaymentMiddleware(req, res, next)
         return
       }
-      if (await calculatePagePrice(req) > 0) {
+      const priceSats = await calculatePagePrice(req)
+      if (priceSats > 0) {
         res.setHeader('Cache-Control', 'private, no-store')
-        res.status(409).json({ status: 'error', code: 'PAGE_LOCKED', message: 'This page is still locked.' })
+        res.status(409).json({ status: 'error', code: 'PAGE_LOCKED', message: 'This page is still locked.', priceSats })
         return
       }
       next()
