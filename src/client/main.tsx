@@ -894,11 +894,11 @@ function platformWalletOptions (): WalletOption[] {
   return desktopOptions
 }
 
-function WalletHelp ({ message, freePageUrl }: { message: string, freePageUrl?: string }): JSX.Element | null {
+function WalletHelp ({ message, freePageUrl, inline = false }: { message: string, freePageUrl?: string, inline?: boolean }): JSX.Element | null {
   const [dismissed, setDismissed] = useState(false)
   useEffect(() => { setDismissed(false) }, [message])
-  if (!isWalletHelpMessage(message)) return null
-  if (dismissed) {
+  if (!inline && !isWalletHelpMessage(message)) return null
+  if (!inline && dismissed) {
     return (
       <button className='button wallet-reopen' type='button' onClick={() => setDismissed(false)}>
         <Smartphone size={18} /> Wallet help
@@ -907,6 +907,34 @@ function WalletHelp ({ message, freePageUrl }: { message: string, freePageUrl?: 
   }
   const options = platformWalletOptions()
   const hasWallet = hasEmbeddedWalletBridge()
+  const walletOptions = !hasWallet && (
+    <div className='wallet-options'>
+      {options.map(option => (
+        <a className='wallet-option' href={option.href} target='_blank' rel='noreferrer' key={option.label}>
+          {option.icon === 'phone' ? <Smartphone size={20} /> : <Monitor size={20} />}
+          <span>
+            <strong>{option.label}</strong>
+            <small>{option.description}</small>
+          </span>
+          <ExternalLink size={16} />
+        </a>
+      ))}
+    </div>
+  )
+  if (inline) {
+    return (
+      <details className='page-text'>
+        <summary>Wallet help</summary>
+        <p>
+          {hasWallet
+            ? 'Sign in with the wallet profile you used for this page. If the wallet shows a request, review it there.'
+            : 'Open PaperTrade in a compatible wallet browser to check your page access.'}
+        </p>
+        {walletOptions}
+        {freePageUrl != null && <Link className='button secondary' to={freePageUrl}><BookOpen size={18} /> Read page 1 free</Link>}
+      </details>
+    )
+  }
   return (
     <div className='wallet-popover-backdrop' role='presentation'>
       <section className='wallet-help' role='dialog' aria-label='Wallet help'>
@@ -920,20 +948,7 @@ function WalletHelp ({ message, freePageUrl }: { message: string, freePageUrl?: 
               : 'You have reached a wallet-protected step. Install a compatible wallet browser, open PaperTrade there, and return to this page to continue.'}
           </p>
         </div>
-        {!hasWallet && (
-          <div className='wallet-options'>
-            {options.map(option => (
-              <a className='wallet-option' href={option.href} target='_blank' rel='noreferrer' key={option.label}>
-                {option.icon === 'phone' ? <Smartphone size={20} /> : <Monitor size={20} />}
-                <span>
-                  <strong>{option.label}</strong>
-                  <small>{option.description}</small>
-                </span>
-                <ExternalLink size={16} />
-              </a>
-            ))}
-          </div>
-        )}
+        {walletOptions}
         <div className='wallet-actions'>
           {freePageUrl != null && <Link className='button secondary' to={freePageUrl}><BookOpen size={18} /> Read page 1 free</Link>}
           <button type='button' onClick={() => window.location.reload()}><RefreshCw size={18} /> Retry</button>
@@ -1471,6 +1486,7 @@ function Reader (): JSX.Element {
   const [isLoading, setIsLoading] = useState(true)
   const [quotedPrice, setQuotedPrice] = useState<number | null>(null)
   const [paymentUnconfirmed, setPaymentUnconfirmed] = useState(false)
+  const [readOnlyWalletHelp, setReadOnlyWalletHelp] = useState(false)
   const readerRequest = useRef<AbortController | null>(null)
   const [pageText, setPageText] = useState('')
   const [speechState, setSpeechState] = useState<'idle' | 'speaking' | 'paused'>('idle')
@@ -1617,6 +1633,7 @@ function Reader (): JSX.Element {
     setSpeechMessage('')
     setQuotedPrice(null)
     setPaymentUnconfirmed(false)
+    setReadOnlyWalletHelp(false)
     setMessage(currentPage === 1 ? 'Loading page…' : buying ? 'Waiting for your wallet…' : 'Checking access…')
     setIsLoading(true)
     try {
@@ -1656,7 +1673,16 @@ function Reader (): JSX.Element {
       const nextMessage = profileSwitch
         ? 'Wait for your wallet to finish switching profiles. Checking access is free.'
         : friendlyErrorMessage(err, 'Unable to load page')
-      setMessage(profileSwitch || !pending ? nextMessage : 'We couldn’t confirm access yet.')
+      const helpInline = currentPage > 1 && !buying && isWalletHelpMessage(nextMessage)
+      setReadOnlyWalletHelp(helpInline)
+      if (helpInline) {
+        const declined = err instanceof Error && 'code' in err && err.code === 'ERR_PERMISSION_DENIED'
+        setMessage(declined
+          ? 'Your wallet declined the access check. Checking again is free.'
+          : 'We couldn’t check access. Try again when your wallet is ready. Checking is free.')
+      } else {
+        setMessage(profileSwitch || !pending ? nextMessage : 'We couldn’t confirm access yet.')
+      }
       const eventName = currentPage === 1 ? 'reader.first_page_failed' : 'reader.paid_page_failed'
       postSignal(eventName, usercomMetadata({ name: eventName, surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, message: nextMessage } }))
     } finally {
@@ -1698,7 +1724,7 @@ function Reader (): JSX.Element {
         </div>
       )}
       {quotedPrice != null && <p>Review fees in your wallet before paying.</p>}
-      <WalletHelp message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined} />
+      <WalletHelp message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined} inline={readOnlyWalletHelp} />
       {imageUrl != null && <img className='page-image' src={imageUrl} alt={`Rendered page ${currentPage}`} />}
       {pageText !== '' && <details className='page-text'><summary>Accessible page text</summary><p>{pageText}</p></details>}
     </section>

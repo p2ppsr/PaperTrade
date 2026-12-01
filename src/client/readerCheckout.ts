@@ -4,7 +4,7 @@ type CreateAction = WalletInterface['createAction']
 
 export function readerWalletIsSwitchingProfiles (error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
-  return /\bwallet (?:profile is changing|changed\. check access again)\b/i.test(message)
+  return /\bwallet (?:profile is changing|profile changed before this call started|changed\. check access again)\b/i.test(message)
 }
 
 export function readerWallet (

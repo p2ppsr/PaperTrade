@@ -10,6 +10,7 @@ const requestedPayment = {
 describe('Reader checkout', () => {
   it('recognizes a temporary profile transition without classifying unrelated wallet failures', () => {
     expect(readerWalletIsSwitchingProfiles(new Error('Wallet profile is changing. Wait for it to finish before trying again.'))).toBe(true)
+    expect(readerWalletIsSwitchingProfiles(new Error('Wallet profile changed before this call started.'))).toBe(true)
     expect(readerWalletIsSwitchingProfiles('Wallet authentication: Your wallet changed. Check access again.')).toBe(true)
     expect(readerWalletIsSwitchingProfiles(new Error('Wallet authentication is unavailable.'))).toBe(false)
     expect(readerWalletIsSwitchingProfiles(new Error('Payment response lost.'))).toBe(false)
