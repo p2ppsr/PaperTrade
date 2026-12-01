@@ -1,0 +1,67 @@
+name: Build and scan Terra PDF fixture
+
+on:
+  push:
+    branches: [codex/papertrade-terra-fixture-image]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: '80819be9cd99d3392a19bd82da7c0d52191b9430'
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - name: Check out the exact PaperTrade application source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          path: app
+      - name: Build the isolated PDF fixture image
+        run: |
+          test "$(git -C app rev-parse HEAD)" = "$SOURCE_COMMIT"
+          docker build --platform linux/amd64 --provenance=false \
+            --file Dockerfile.terra-pdf-fixture --build-arg "SOURCE_COMMIT=$SOURCE_COMMIT" \
+            --tag "papertrade-terra-fixture:$SOURCE_COMMIT" app
+      - name: Scan the exact image
+        run: |
+          docker run --rm \
+            --volume /var/run/docker.sock:/var/run/docker.sock \
+            --volume "${GITHUB_WORKSPACE}:/workspace" \
+            aquasec/trivy:0.73.0@sha256:7cced7cae583819fc7806d4cbc0dbbc7cad18b99f7d3e235192e6da8c091045c \
+            image --scanners vuln --list-all-pkgs --format json --output /workspace/terra-image-scan.json \
+            "papertrade-terra-fixture:$SOURCE_COMMIT"
+      - name: Require inventoried OS and npm packages, zero critical and zero fixable high
+        run: |
+          jq -e 'any(.Results[]?; .Class == "os-pkgs" and ((.Packages // []) | length) > 0)
+            and any(.Results[]?; .Class == "lang-pkgs" and ((.Packages // []) | length) > 0)' terra-image-scan.json >/dev/null
+          jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or (.Severity == "HIGH" and (.FixedVersion // "") != "")) | {id: .VulnerabilityID, package: .PkgName, severity: .Severity}]' terra-image-scan.json > terra-image-blockers.json
+          jq -e 'length == 0' terra-image-blockers.json
+      - name: Package the scanned image
+        run: |
+          docker save "papertrade-terra-fixture:$SOURCE_COMMIT" | gzip -1 > papertrade-terra-fixture.tar.gz
+          sha256sum papertrade-terra-fixture.tar.gz > SHA256SUMS
+          printf '%s\n' "$SOURCE_COMMIT" > SOURCE_COMMIT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: papertrade-terra-fixture-image
+          path: |
+            papertrade-terra-fixture.tar.gz
+            SHA256SUMS
+            SOURCE_COMMIT
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Retain the scan evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: papertrade-terra-fixture-scan
+          path: |
+            terra-image-scan.json
+            terra-image-blockers.json
+          if-no-files-found: warn
