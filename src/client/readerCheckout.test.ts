@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import { runInNewContext } from 'node:vm'
 import { createAuthMiddleware } from '@bsv/auth-express-middleware'
 import { PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk'
 import express from 'express'
@@ -158,4 +159,26 @@ describe('Reader checkout', () => {
       expect(clear).not.toHaveBeenCalled()
     }
   )
+
+  it('accepts an explicit wallet denial created in another JavaScript realm', async () => {
+    const denied: unknown = runInNewContext("Object.assign(new Error('Permission denied.'), { code: 1, permissionDenied: true })")
+    expect(denied).not.toBeInstanceOf(Error)
+    const create = vi.fn().mockRejectedValue(denied)
+    const clear = vi.fn()
+    const authorize = readerCheckout(25, 2, new AbortController().signal, vi.fn(), clear)
+    await expect(authorize(create)(requestedPayment)).rejects.toBeInstanceOf(ReaderPaymentDeclinedError)
+    expect(clear).toHaveBeenCalledOnce()
+  })
+
+  it('does not infer a denial from an inherited flag or invoke an accessor', async () => {
+    const unknown = Object.assign(Object.create({ permissionDenied: true }), { message: 'Permission denied.' })
+    const readCode = vi.fn().mockReturnValue('ERR_PERMISSION_DENIED')
+    Object.defineProperty(unknown, 'code', { get: readCode })
+    const create = vi.fn().mockRejectedValue(unknown)
+    const clear = vi.fn()
+    const authorize = readerCheckout(25, 2, new AbortController().signal, vi.fn(), clear)
+    await expect(authorize(create)(requestedPayment)).rejects.toBe(unknown)
+    expect(readCode).not.toHaveBeenCalled()
+    expect(clear).not.toHaveBeenCalled()
+  })
 })

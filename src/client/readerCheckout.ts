@@ -86,9 +86,10 @@ export function readerCheckout (
         outputs: [{ ...recipient, outputDescription: `PaperTrade page ${pageNumber} purchase` }]
       }, originator)
     } catch (error) {
-      if (error instanceof Error && (
-        ('code' in error && error.code === 'ERR_PERMISSION_DENIED') ||
-        ('permissionDenied' in error && error.permissionDenied === true)
+      // A wallet bridge can return an error from a separate WebView JavaScript realm.
+      if (error != null && typeof error === 'object' && (
+        Object.getOwnPropertyDescriptor(error, 'code')?.value === 'ERR_PERMISSION_DENIED' ||
+        Object.getOwnPropertyDescriptor(error, 'permissionDenied')?.value === true
       )) {
         cancelPayment()
         throw new ReaderPaymentDeclinedError()
