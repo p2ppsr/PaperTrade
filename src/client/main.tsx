@@ -34,6 +34,7 @@ import {
   type ReaderSpeechPreferences
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
+import { assertPaperTradeWalletNetwork, readPaperTradeServerChain } from './readerNetwork'
 
 type WalletSubstrate = 'auto' | 'json-api' | 'secure-json-api' | 'react-native' | 'Cicada' | 'XDM' | 'window.CWI'
 
@@ -302,6 +303,9 @@ function instrumentWalletForTelemetry (wallet: WalletClient): WalletClient {
           }
         })
         try {
+          if (property === 'createAction' || property === 'signAction') {
+            await assertPaperTradeWalletNetwork(await readPaperTradeServerChain(), wallet)
+          }
           const rawResult = await value.apply(target, args)
           const result = normalizeWalletResult(property, rawResult)
           postTelemetry('wallet.method_finished', 'info', {
@@ -544,6 +548,7 @@ async function withWalletTelemetryContext<T> (context: Record<string, unknown>, 
 }
 
 async function protectedPageFetch (url: string, signal?: AbortSignal): Promise<Response> {
+  await assertPaperTradeWalletNetwork(await readPaperTradeServerChain(signal), getWallet())
   return await authFetch(url, signal == null ? undefined : { signal }, 'load paid page access')
 }
 

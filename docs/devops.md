@@ -77,7 +77,9 @@ after restart, and reread at no additional charge.
 
 Check `/healthz` and `/api/status` for `walletChain: "ttn"` before entering
 a paid flow. These fields describe the server wallet. Verify the reader's
-selected wallet network independently.
+selected wallet network independently. The browser checks the selected wallet
+network before the paid request and checks it again before creating or signing
+an action. A Terra wallet must also agree with the pinned block at height 35,000.
 
 An authenticated page request with `purchase=check` can recover existing
 access without invoking the payment protocol. It returns the owned page or a
