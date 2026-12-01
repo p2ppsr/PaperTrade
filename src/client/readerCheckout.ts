@@ -2,14 +2,26 @@ import type { WalletInterface } from '@bsv/sdk'
 
 type CreateAction = WalletInterface['createAction']
 
-export function readerWallet (wallet: WalletInterface, authorize?: (create: CreateAction) => CreateAction): WalletInterface {
+export function readerWallet (
+  wallet: WalletInterface,
+  authorize?: (create: CreateAction) => CreateAction,
+  identity?: string
+): WalletInterface {
   const create = wallet.createAction.bind(wallet)
   const createAction = authorize?.(create) ?? (async () => {
     throw new Error('Checking access does not allow a payment.')
   })
+  const getPublicKey: WalletInterface['getPublicKey'] = async (...args) => {
+    const result = await wallet.getPublicKey(...args)
+    if (args[0].identityKey === true && identity != null && result.publicKey !== identity) {
+      throw new Error('Your wallet changed. Check access again.')
+    }
+    return result
+  }
   return new Proxy(wallet, {
     get (target, property) {
       if (property === 'createAction') return createAction
+      if (property === 'getPublicKey') return getPublicKey
       const value: unknown = Reflect.get(target, property)
       return typeof value === 'function' ? value.bind(target) : value
     }

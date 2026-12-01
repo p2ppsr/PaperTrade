@@ -30,6 +30,15 @@ describe('Reader checkout', () => {
     expect(started).toHaveBeenCalledTimes(1)
   })
 
+  it('rejects an identity switch before authorizing or reconciling the original payment', async () => {
+    const createAction = vi.fn()
+    const getPublicKey = vi.fn().mockResolvedValueOnce({ publicKey: 'original' }).mockResolvedValueOnce({ publicKey: 'different' })
+    const wallet = readerWallet({ createAction, getPublicKey } as unknown as WalletInterface, undefined, 'original')
+    await expect(wallet.getPublicKey({ identityKey: true })).resolves.toEqual({ publicKey: 'original' })
+    await expect(wallet.getPublicKey({ identityKey: true })).rejects.toThrow('Your wallet changed.')
+    expect(createAction).not.toHaveBeenCalled()
+  })
+
   it('keeps the original attempt on an unknown result and clears a definite denial', async () => {
     const denied = Object.assign(new Error('Permission denied.'), { code: 'ERR_PERMISSION_DENIED' })
     const deniedCreate = vi.fn().mockRejectedValue(denied)

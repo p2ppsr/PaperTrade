@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { AuthFetch, Utils, WalletClient } from '@bsv/sdk'
+import { AuthFetch, Hash, Utils, WalletClient } from '@bsv/sdk'
 import { IdentityCard } from '@bsv/identity-react'
 import { Activity, BookOpen, Check, ExternalLink, FileText, Github, HelpCircle, Home, Image, Info, Library, MessageCircle, Monitor, Palette, Pause, Play, RefreshCw, Search, Settings, Share2, SlidersHorizontal, Smartphone, Square, Upload, User, Volume2, X } from 'lucide-react'
 import './styles.css'
@@ -593,12 +593,16 @@ async function pageFetch (
   url: string,
   pageNumber: number,
   signal: AbortSignal,
+  bindProfile: (identity: string) => void,
   authorize?: ReturnType<typeof readerCheckout>
 ): Promise<Response> {
   const pageUrl = withFormatJson(url)
   if (pageNumber === 1) return await fetch(pageUrl, { signal })
   const chain = await readPaperTradeServerChain(signal)
-  await assertPaperTradeWalletNetwork(chain, getWallet())
+  const currentWallet = getWallet()
+  await assertPaperTradeWalletNetwork(chain, currentWallet)
+  const { publicKey: identity } = await currentWallet.getPublicKey({ identityKey: true })
+  bindProfile(identity)
   signal.throwIfAborted()
   const purchase = authorize != null
   return await authFetch(purchase ? pageUrl : `${pageUrl}&purchase=check`,
@@ -612,10 +616,13 @@ async function pageFetch (
             const createPayment = authorize(create)
             return async (...args: Parameters<typeof create>) => {
               await assertPaperTradeWalletNetwork(chain, wallet)
+              if ((await wallet.getPublicKey({ identityKey: true })).publicKey !== identity) {
+                throw new Error('Your wallet changed. Check access again.')
+              }
               return await createPayment(...args)
             }
           }
-      return new AuthFetch(readerWallet(wallet, authorizeOnCurrentChain), undefined, undefined, WALLET_ORIGINATOR)
+      return new AuthFetch(readerWallet(wallet, authorizeOnCurrentChain, identity), undefined, undefined, WALLET_ORIGINATOR)
     })
 }
 
@@ -1558,16 +1565,28 @@ function Reader (): JSX.Element {
     const controller = new AbortController()
     readerRequest.current = controller
     const { signal } = controller
-    const pendingKey = `papertrade.pendingPagePayment:${id}:${currentPage}`
+    const pendingPrefix = `papertrade.pendingPagePayment:${id}:${currentPage}:`
+    let pendingKey: string | undefined
+    const bindProfile = (identity: string): void => {
+      pendingKey = pendingPrefix + Utils.toHex(Hash.sha256(Utils.toArray(identity, 'hex')))
+    }
     const paymentPending = (): boolean => {
-      try { return window.localStorage.getItem(pendingKey) != null } catch { return false }
+      try {
+        const storage = window.localStorage
+        return pendingKey == null
+          ? Object.keys(storage).some(key => key.startsWith(pendingPrefix))
+          : storage.getItem(pendingKey) != null
+      } catch { return false }
     }
     const clearPaymentPending = (): void => {
-      try { window.localStorage.removeItem(pendingKey) } catch {}
+      if (pendingKey != null) {
+        try { window.localStorage.removeItem(pendingKey) } catch {}
+      }
     }
     const authorizedCheckout = purchasePrice == null
       ? undefined
       : readerCheckout(purchasePrice, signal, () => {
+        if (pendingKey == null) throw new Error('Check access with the wallet you want to use.')
         if (paymentPending()) throw new Error('Check access for the original payment.')
         window.localStorage.setItem(pendingKey, '1')
       }, clearPaymentPending)
@@ -1610,7 +1629,7 @@ function Reader (): JSX.Element {
         const event = buildPaidPageAccessStartedTelemetry(id, currentPage)
         postSignal(event.name, usercomMetadata(event))
       }
-      const res = await pageFetch(`${API}/publications/${id}/pages/${currentPage}`, currentPage, signal, authorizedCheckout)
+      const res = await pageFetch(`${API}/publications/${id}/pages/${currentPage}`, currentPage, signal, bindProfile, authorizedCheckout)
       signal.throwIfAborted()
       if (!buying && currentPage > 1 && res.status === 409) {
         const locked = await res.clone().json().catch(() => null)
