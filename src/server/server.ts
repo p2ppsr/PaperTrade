@@ -1096,7 +1096,8 @@ async function createApp (): Promise<express.Express> {
         ok: true,
         service: 'papertrade',
         setupComplete: Boolean(settings.setup_complete),
-        serverPublicKey: walletBootstrap.publicKey
+        serverPublicKey: walletBootstrap.publicKey,
+        walletChain: walletBootstrap.network.chain
       })
     } catch {
       res.status(503).json({ ok: false, service: 'papertrade' })
@@ -1152,6 +1153,7 @@ async function createApp (): Promise<express.Express> {
       commissionBps: Number(settings.commission_bps),
       displayUnit: settings.display_unit ?? 'sats',
       walletStorageUrl: settings.wallet_storage_url,
+      walletChain: walletBootstrap.network.chain,
       serverPublicKey: settings.server_public_key,
       serverKeyStatus: settings.server_key_status,
       appearance: appearanceFromSettings(settings),

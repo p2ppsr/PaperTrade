@@ -4,12 +4,14 @@ import { randomBytes } from 'crypto'
 import { PrivateKey } from '@bsv/sdk'
 import { Setup } from '@bsv/wallet-toolbox'
 import { db } from './db.js'
+import { resolveServerWalletNetwork, verifyServerWalletStorage, type ServerWalletNetwork } from './walletNetwork.js'
 
 export interface WalletBootstrap {
   wallet: any
   privateKeyHex: string
   publicKey: string
   keyStatus: 'env' | 'persisted' | 'auto_generated'
+  network: ServerWalletNetwork
 }
 
 const DATA_DIR = process.env.DATA_DIR ?? '/data/papertrade'
@@ -46,6 +48,8 @@ export async function replacePersistedServerKey (privateKeyHex: string): Promise
 }
 
 export async function createServerWallet (): Promise<WalletBootstrap> {
+  const network = resolveServerWalletNetwork(process.env)
+  const { chain, storageUrl } = network
   const envKey = process.env.SERVER_PRIVATE_KEY?.trim()
   const persistedKey = await readPersistedKey()
   let privateKeyHex = envKey ?? persistedKey
@@ -63,8 +67,6 @@ export async function createServerWallet (): Promise<WalletBootstrap> {
     server_key_status: keyStatus
   })
 
-  const chain = (process.env.BSV_NETWORK ?? 'mainnet') === 'testnet' ? 'test' : 'main'
-  const storageUrl = process.env.WALLET_STORAGE_URL ?? 'https://storage.babbage.systems'
   let wallet: any
   let lastError: unknown
   const attempts = Number.isFinite(WALLET_BOOTSTRAP_RETRY_COUNT) && WALLET_BOOTSTRAP_RETRY_COUNT > 0 ? WALLET_BOOTSTRAP_RETRY_COUNT : 8
@@ -94,5 +96,6 @@ export async function createServerWallet (): Promise<WalletBootstrap> {
   }
   if (wallet == null) throw lastError instanceof Error ? lastError : new Error(String(lastError ?? 'Wallet bootstrap failed'))
 
-  return { wallet, privateKeyHex, publicKey, keyStatus }
+  verifyServerWalletStorage(network, wallet.storage.getSettings().chain)
+  return { wallet, privateKeyHex, publicKey, keyStatus, network }
 }

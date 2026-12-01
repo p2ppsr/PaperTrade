@@ -66,6 +66,19 @@ runner, without starting a scanner container or mounting the workspace remotely.
 Production and Docker credential environment variables are removed for scanning.
 The existing critical/fixable-high policy remains mandatory before promotion.
 
+## Terra Testnet reader fixture
+
+Set `BSV_NETWORK=teratestnet` and use a dedicated Terra identity, database,
+and content store. PaperTrade defaults to the Babbage staging wallet storage
+in this mode. A custom test storage URL must use HTTPS and must report the
+Terra chain during wallet bootstrap. Put a known publication on the QA
+newsstand and use newly funded test identities to verify purchase, access
+after restart, and reread at no additional charge.
+
+Check `/healthz` and `/api/status` for `walletChain: "ttn"` before entering
+a paid flow. These fields describe the server wallet. Verify the reader's
+selected wallet network independently.
+
 ## Common Commands
 
 Build only the normal app image:
