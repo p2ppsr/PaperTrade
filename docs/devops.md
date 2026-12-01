@@ -79,6 +79,13 @@ Check `/healthz` and `/api/status` for `walletChain: "ttn"` before entering
 a paid flow. These fields describe the server wallet. Verify the reader's
 selected wallet network independently.
 
+An authenticated page request with `purchase=check` can recover existing
+access without invoking the payment protocol. It returns the owned page or a
+`409 PAGE_LOCKED` response. Check this route after interrupting a purchase
+before offering a new checkout. A locked response alone cannot establish that
+the wallet did not sign or broadcast the original payment. Requests for missing
+pages return before the server asks the wallet for a payment.
+
 ## Common Commands
 
 Build only the normal app image:

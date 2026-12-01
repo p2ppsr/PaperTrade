@@ -17,7 +17,7 @@ import { createServerWallet, replacePersistedServerKey } from './wallet.js'
 import { ensurePageText, getPublicationDir, processPublicationFile } from './content.js'
 import { STARTER_AUTHOR_NAME, STARTER_WORKS, starterCoverPath, starterWorkById, type StarterWork, writeStarterPdf } from './starterWorks.js'
 import { appManifest, metaForPath, renderHtmlShell, robotsTxt, sitemapXml, walletManifest, type PublicPublicationMeta } from './web.js'
-import { paymentForPaidPagesOnly } from './paymentRouting.js'
+import { isPublishedPageNumber, paymentForPaidPagesOnly } from './paymentRouting.js'
 import { createProtocolState } from './protocolState.js'
 import { setPageResponseCachePolicy } from './pageResponseCache.js'
 import { deleteStoredDirectory, readStoredFile, storeBuffer, storedFileExists } from './objectStorage.js'
@@ -537,7 +537,7 @@ async function sendPublicationPageImage (
   pageTokenSecret?: string,
   access: PageAccessTokenPayload['access'] = 'reader'
 ): Promise<void> {
-  if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > Number(publication.page_count)) {
+  if (!isPublishedPageNumber(pageNumber, Number(publication.page_count))) {
     res.status(404).json({ status: 'error', message: 'Page not found' })
     return
   }
@@ -1305,7 +1305,41 @@ async function createApp (): Promise<express.Express> {
     }
   })
 
-  api.get('/publications/:id/pages/:pageNumber', requireReaderForPaidPage, paidPagePaymentMiddleware, async (req, res, next) => {
+  const verifyReaderPage = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const pageNumber = Number(req.params.pageNumber)
+      const publication = await db('publications').where({ id: req.params.id, status: 'published' }).first()
+      if (publication == null || !isPublishedPageNumber(pageNumber, Number(publication.page_count))) {
+        res.status(404).json({ status: 'error', message: 'Page not found' })
+        return
+      }
+      const page = await db('publication_pages').where({ publication_id: publication.id, page_number: pageNumber }).first()
+      if (page == null || !(await storedFileExists(String(page.image_path)))) {
+        res.status(404).json({ status: 'error', message: 'Page not found' })
+        return
+      }
+      next()
+    } catch (err) {
+      next(err)
+    }
+  }
+
+  api.get('/publications/:id/pages/:pageNumber', requireReaderForPaidPage, verifyReaderPage, async (req, res, next) => {
+    try {
+      if (req.query.purchase !== 'check') {
+        paidPagePaymentMiddleware(req, res, next)
+        return
+      }
+      if (await calculatePagePrice(req) > 0) {
+        res.setHeader('Cache-Control', 'private, no-store')
+        res.status(409).json({ status: 'error', code: 'PAGE_LOCKED', message: 'This page is still locked.' })
+        return
+      }
+      next()
+    } catch (err) {
+      next(err)
+    }
+  }, async (req, res, next) => {
     try {
       await sendPageImage(req, res, walletBootstrap.privateKeyHex)
     } catch (err) {
