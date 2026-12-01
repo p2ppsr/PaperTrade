@@ -13,9 +13,12 @@ import { AuthFetch, PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/s
 import { createAuthMiddleware } from '@bsv/auth-express-middleware'
 import { createPaymentMiddleware } from '@bsv/payment-express-middleware'
 import { afterEach, beforeEach, it } from 'vitest'
-import { createProtocolState, KnexPaymentReplayStore } from './protocolState.js'
+import { claimReaderAccessChallenge, createProtocolState, KnexPaymentReplayStore } from './protocolState.js'
+import { createReaderAccess } from './readerAccess.js'
+import { READER_ACCESS_KEY, READER_ACCESS_PROTOCOL, READER_ACCESS_SESSION_MS, readerAccessMessage } from '../shared/readerAccess.js'
 
 const migration = createRequire(import.meta.url)('../../migrations/202609240001_shared_protocol_state.cjs') as { up: (db: Knex) => Promise<void>, down: () => Promise<void> }
+const readerMigration = createRequire(import.meta.url)('../../migrations/202612010001_reader_access_challenges.cjs') as { up: (db: Knex) => Promise<void> }
 let folder: string
 let database: Knex
 let replica: Knex
@@ -47,7 +50,7 @@ afterEach(async () => {
     await new Promise<void>((resolve, reject) => { server.close(error => error == null ? resolve() : reject(error)) })
   }
   if (database.client.config.client === 'mysql2') {
-    for (const table of ['payment_replays', 'auth_message_nonces', 'auth_sessions']) await database.schema.dropTableIfExists(table)
+    for (const table of ['payment_replays', 'auth_message_nonces', 'auth_sessions', 'reader_access_challenges']) await database.schema.dropTableIfExists(table)
   }
   await Promise.all([database.destroy(), replica.destroy()])
   await rm(folder, { recursive: true, force: true })
@@ -107,6 +110,67 @@ it('retains one atomic payment claim across replicas, new instances and migratio
   assert.equal(await new KnexPaymentReplayStore(database).claim('cd'.repeat(32)), true)
   await assert.rejects(migration.down(), /Retain shared protocol state/)
   assert.equal(await new KnexPaymentReplayStore(database).claim(txid), false)
+})
+
+it('accepts one signed reader challenge across replicas and limits the issued credential to the original entitlement scope', async () => {
+  await readerMigration.up(database)
+  const merchantKey = PrivateKey.fromRandom()
+  const merchant = new ProtoWallet(merchantKey)
+  const merchantIdentity = (await merchant.getPublicKey({ identityKey: true })).publicKey
+  const reader = new ProtoWallet(PrivateKey.fromRandom())
+  const profile = (await reader.getPublicKey({ identityKey: true })).publicKey
+  const otherReader = new ProtoWallet(PrivateKey.fromRandom())
+  let time = Date.now()
+  const config = {
+    origin: 'https://papertrade.test',
+    chain: 'ttn',
+    wallet: merchant,
+    secret: merchantKey.toHex(),
+    merchant: merchantIdentity,
+    now: () => time
+  }
+  const first = createReaderAccess({ ...config, consumeNonce: async (nonce, expiresAt) => await claimReaderAccessChallenge(database, nonce, expiresAt) })
+  const second = createReaderAccess({ ...config, consumeNonce: async (nonce, expiresAt) => await claimReaderAccessChallenge(replica, nonce, expiresAt) })
+  const challenge = first.challenge(profile, 'publication-one')
+  assert.ok(challenge != null)
+  assert.equal(first.readProfile(challenge, 'publication-one'), undefined)
+  const sign = async (wallet: ProtoWallet, challenge: string): Promise<number[]> => (await wallet.createSignature({
+    data: readerAccessMessage(challenge),
+    protocolID: READER_ACCESS_PROTOCOL,
+    keyID: READER_ACCESS_KEY,
+    counterparty: merchantIdentity
+  })).signature
+  const signature = await sign(reader, challenge)
+  assert.equal(await second.authenticate(challenge, await sign(otherReader, challenge)), undefined)
+  assert.equal(await second.authenticate(challenge + 'a', signature), undefined)
+  const credentials = (await Promise.all([
+    first.authenticate(challenge, signature),
+    second.authenticate(challenge, signature)
+  ])).filter(value => value != null)
+  assert.equal(credentials.length, 1)
+  const [credential] = credentials
+  assert.equal(second.readProfile(credential, 'publication-one'), profile)
+  assert.equal(second.readProfile(credential, 'publication-two'), undefined)
+  assert.equal(await first.authenticate(credential, await sign(reader, credential)), undefined)
+  const wrongContext = {
+    ...config,
+    consumeNonce: async (): Promise<never> => { throw new Error('A foreign scope must never consume a nonce.') }
+  }
+  for (const context of [
+    { ...wrongContext, origin: 'https://different.test' },
+    { ...wrongContext, chain: 'main' },
+    { ...wrongContext, merchant: '02' + '4'.repeat(64) }
+  ]) {
+    const foreign = createReaderAccess(context)
+    assert.equal(foreign.readProfile(credential, 'publication-one'), undefined)
+    assert.equal(await foreign.authenticate(challenge, signature), undefined)
+  }
+  const abandoned = first.challenge(profile, 'publication-one')
+  assert.ok(abandoned != null)
+  time += READER_ACCESS_SESSION_MS + 1
+  assert.equal(await first.authenticate(abandoned, await sign(reader, abandoned)), undefined)
+  assert.equal(first.readProfile(credential, 'publication-one'), undefined)
+  assert.equal((await database('reader_access_challenges')).length, 1)
 })
 
 it('fails closed on unavailable replay storage and invalid transaction IDs', async () => {

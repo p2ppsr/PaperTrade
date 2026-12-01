@@ -34,8 +34,10 @@ import {
   type ReaderSpeechPreferences
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
-import { assertPaperTradeWalletNetwork, readPaperTradeServerChain } from './readerNetwork'
-import { readerCheckout, readerWallet, readerWalletIsSwitchingProfiles } from './readerCheckout'
+import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, type ReaderChain } from './readerNetwork'
+import { clearReaderSession, readerAccessSession, readerCheckout, readerWallet } from './readerCheckout'
+import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
+import { READER_ACCESS_VERSION } from '../shared/readerAccess'
 
 type WalletSubstrate = 'auto' | 'json-api' | 'secure-json-api' | 'react-native' | 'Cicada' | 'XDM' | 'window.CWI'
 
@@ -180,6 +182,17 @@ let activeWalletRequestContextToken = 0
 let cachedWalletSubstrate: WalletSubstrate | null = null
 let cachedWallet: WalletClient | null = null
 let cachedAuthFetch: AuthFetch | null = null
+
+function clearReaderConnections (): void {
+  clearReaderVisit()
+  clearReaderSession()
+}
+
+window.addEventListener(WALLET_CONTEXT_CHANGED, clearReaderConnections)
+window.addEventListener('pagehide', clearReaderConnections)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') clearReaderConnections()
+})
 interface ReaderPageImage {
   src: string
   revokeOnEvict: boolean
@@ -247,6 +260,7 @@ function resetWalletClients (reason: string): void {
   cachedWallet = null
   cachedAuthFetch = null
   cachedWalletSubstrate = null
+  clearReaderConnections()
   activeWalletRequestContext = {}
   activeWalletRequestContextToken += 1
   postTelemetry('wallet.client_reset', 'warn', { context: { reason } })
@@ -591,39 +605,65 @@ function cachedReaderPageImage (publicationId: string, pageNumber: number): Read
 
 async function pageFetch (
   url: string,
+  publication: string,
   pageNumber: number,
   signal: AbortSignal,
   bindProfile: (identity: string) => void,
-  authorize?: ReturnType<typeof readerCheckout>
-): Promise<Response> {
+  request: { authorize?: ReturnType<typeof readerCheckout>, recheckIdentity?: boolean, standardWallet?: boolean }
+): Promise<{ response: Response, chain?: ReaderChain }> {
   const pageUrl = withFormatJson(url)
-  if (pageNumber === 1) return await fetch(pageUrl, { signal })
-  const chain = await readPaperTradeServerChain(signal)
+  if (pageNumber === 1) return { response: await fetch(pageUrl, { signal }) }
+  const { chain, peerIdentity, readerOrigin, accessVersion } = await readPaperTradeServerNetwork(signal)
+  const { authorize, recheckIdentity, standardWallet } = request
+  const purchase = authorize != null
   const currentWallet = getWallet()
-  await assertPaperTradeWalletNetwork(chain, currentWallet)
+  const origin = window.location.origin
+  const readerScope = !purchase && standardWallet !== true && peerIdentity != null && readerOrigin === origin && accessVersion === READER_ACCESS_VERSION
+    ? { chain, peerIdentity, origin, publication }
+    : undefined
+  const observesWalletContext = (window as Window & { metanetWalletContextEvents?: boolean }).metanetWalletContextEvents === true
+  if (readerScope != null && observesWalletContext && recheckIdentity !== true) {
+    const visit = currentReaderVisit(currentWallet, readerScope)
+    if (visit != null) {
+      bindProfile(visit.profile)
+      return { chain, response: await fetchReaderVisitPage(pageUrl, visit, signal) }
+    }
+  }
+  if (purchase) await assertPaperTradeWalletNetwork(chain, currentWallet)
+  else await checkReaderNetwork(chain, currentWallet, signal)
   const { publicKey: identity } = await currentWallet.getPublicKey({ identityKey: true })
   bindProfile(identity)
   signal.throwIfAborted()
-  const purchase = authorize != null
-  return await authFetch(purchase ? pageUrl : `${pageUrl}&purchase=check`,
+  if (readerScope != null) {
+    const visit = currentReaderVisit(currentWallet, readerScope, identity) ??
+      await startReaderVisit(currentWallet, readerScope, identity, API, WALLET_ORIGINATOR, signal)
+    return { chain, response: await fetchReaderVisitPage(pageUrl, visit, signal) }
+  }
+  const response = await authFetch(purchase ? pageUrl : `${pageUrl}&purchase=check`,
     { signal, paymentRetryAttempts: 1 },
     purchase ? 'unlock this page' : 'check access to this page',
     () => {
       const wallet = getWallet()
-      const authorizeOnCurrentChain = authorize == null
-        ? undefined
-        : (create: typeof wallet.createAction) => {
-            const createPayment = authorize(create)
-            return async (...args: Parameters<typeof create>) => {
-              await assertPaperTradeWalletNetwork(chain, wallet)
-              if ((await wallet.getPublicKey({ identityKey: true })).publicKey !== identity) {
-                throw new Error('Your wallet changed. Check access again.')
-              }
-              return await createPayment(...args)
-            }
+      if (authorize == null) {
+        return readerAccessSession(wallet, { chain, profile: identity, origin: window.location.origin, peerIdentity, originator: WALLET_ORIGINATOR })
+      }
+      const authorizeOnCurrentChain = (create: typeof wallet.createAction): typeof create => {
+        const createPayment = authorize(create)
+        return async (...args: Parameters<typeof create>) => {
+          await assertPaperTradeWalletNetwork(chain, wallet)
+          if ((await wallet.getPublicKey({ identityKey: true })).publicKey !== identity) {
+            throw new Error('Your wallet changed. Check access again.')
           }
+          return await createPayment(...args)
+        }
+      }
       return new AuthFetch(readerWallet(wallet, authorizeOnCurrentChain, identity), undefined, undefined, WALLET_ORIGINATOR)
     })
+  if (!purchase && response.status !== 401 && peerIdentity != null && response.headers.get('x-bsv-auth-identity-key')?.toLowerCase() !== peerIdentity) {
+    clearReaderSession()
+    throw new Error('PaperTrade could not verify this reader connection. Check access again.')
+  }
+  return { response, chain }
 }
 
 async function responseToPageImage (res: Response, fallbackMessage: string, expectJson = false, signal?: AbortSignal): Promise<ReaderPageImage> {
@@ -839,7 +879,7 @@ function friendlyErrorMessage (err: unknown, fallback: string): string {
 
 function isWalletHelpMessage (message: string): boolean {
   const lower = message.toLowerCase()
-  return lower.includes('wallet connection needs attention') ||
+  return lower.includes('wallet connection') ||
     lower.includes('wallet request timed out') ||
     lower.includes('wallet setup is needed') ||
     lower.includes('no wallet available') ||
@@ -894,7 +934,12 @@ function platformWalletOptions (): WalletOption[] {
   return desktopOptions
 }
 
-function WalletHelp ({ message, freePageUrl, inline = false }: { message: string, freePageUrl?: string, inline?: boolean }): JSX.Element | null {
+function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet }: {
+  message: string
+  freePageUrl?: string
+  inline?: boolean
+  onUseStandardWallet?: () => void
+}): JSX.Element | null {
   const [dismissed, setDismissed] = useState(false)
   useEffect(() => { setDismissed(false) }, [message])
   if (!inline && !isWalletHelpMessage(message)) return null
@@ -931,6 +976,9 @@ function WalletHelp ({ message, freePageUrl, inline = false }: { message: string
             : 'Open PaperTrade in a compatible wallet browser to check your page access.'}
         </p>
         {walletOptions}
+        {onUseStandardWallet != null && (
+          <button className='button secondary' type='button' onClick={onUseStandardWallet}>Use standard wallet connection</button>
+        )}
         {freePageUrl != null && <Link className='button secondary' to={freePageUrl}><BookOpen size={18} /> Read page 1 free</Link>}
       </details>
     )
@@ -1484,7 +1532,7 @@ function Reader (): JSX.Element {
   const [imageUrl, setImageUrl] = useState<string | null>(null)
   const [message, setMessage] = useState('Loading page...')
   const [isLoading, setIsLoading] = useState(true)
-  const [quotedPrice, setQuotedPrice] = useState<number | null>(null)
+  const [quotedPrice, setQuotedPrice] = useState<{ sats: number, chain: ReaderChain } | null>(null)
   const [paymentUnconfirmed, setPaymentUnconfirmed] = useState(false)
   const [readOnlyWalletHelp, setReadOnlyWalletHelp] = useState(false)
   const readerRequest = useRef<AbortController | null>(null)
@@ -1574,10 +1622,10 @@ function Reader (): JSX.Element {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
   }, [id, currentPage])
 
-  const loadPage = useCallback(async (purchasePrice?: number): Promise<void> => {
+  const loadPage = useCallback(async (options: { purchasePrice?: number, recheckIdentity?: boolean, standardWallet?: boolean } = {}): Promise<void> => {
+    const { purchasePrice, recheckIdentity, standardWallet } = options
     const buying = purchasePrice != null
-    if (buying && readerRequest.current != null) return
-    readerRequest.current?.abort()
+    if (readerRequest.current != null) return
     const controller = new AbortController()
     readerRequest.current = controller
     const { signal } = controller
@@ -1646,7 +1694,11 @@ function Reader (): JSX.Element {
         const event = buildPaidPageAccessStartedTelemetry(id, currentPage)
         postSignal(event.name, usercomMetadata(event))
       }
-      const res = await pageFetch(`${API}/publications/${id}/pages/${currentPage}`, currentPage, signal, bindProfile, authorizedCheckout)
+      const { response: res, chain } = await pageFetch(`${API}/publications/${id}/pages/${currentPage}`, id, currentPage, signal, bindProfile, {
+        authorize: authorizedCheckout,
+        recheckIdentity,
+        standardWallet
+      })
       signal.throwIfAborted()
       if (!buying && currentPage > 1 && res.status === 409) {
         const locked = await res.clone().json().catch(() => null)
@@ -1656,7 +1708,7 @@ function Reader (): JSX.Element {
           const price: unknown = locked.priceSats
           setPaymentUnconfirmed(pending)
           setMessage(pending ? 'We couldn’t confirm access yet.' : 'This page is locked.')
-          if (!pending && typeof price === 'number' && Number.isSafeInteger(price) && price > 0) setQuotedPrice(price)
+          if (!pending && chain != null && typeof price === 'number' && Number.isSafeInteger(price) && price > 0) setQuotedPrice({ sats: price, chain })
           return
         }
       }
@@ -1673,10 +1725,10 @@ function Reader (): JSX.Element {
       const nextMessage = profileSwitch
         ? 'Wait for your wallet to finish switching profiles. Checking access is free.'
         : friendlyErrorMessage(err, 'Unable to load page')
-      const helpInline = currentPage > 1 && !buying && isWalletHelpMessage(nextMessage)
+      const declined = err instanceof Error && 'code' in err && err.code === 'ERR_PERMISSION_DENIED'
+      const helpInline = currentPage > 1 && !buying && (declined || isWalletHelpMessage(nextMessage))
       setReadOnlyWalletHelp(helpInline)
       if (helpInline) {
-        const declined = err instanceof Error && 'code' in err && err.code === 'ERR_PERMISSION_DENIED'
         setMessage(declined
           ? 'Your wallet declined the access check. Checking again is free.'
           : 'We couldn’t check access. Try again when your wallet is ready. Checking is free.')
@@ -1697,6 +1749,30 @@ function Reader (): JSX.Element {
     void loadPage()
     return () => { readerRequest.current?.abort(); readerRequest.current = null }
   }, [loadPage])
+
+  useEffect(() => {
+    if (currentPage <= 1) return
+    const walletChanged = (): void => {
+      readerRequest.current?.abort()
+      readerRequest.current = null
+      stopSpeech()
+      setImageUrl(null)
+      setPageText('')
+      setSpeechMessage('')
+      setQuotedPrice(null)
+      setPaymentUnconfirmed(false)
+      setReadOnlyWalletHelp(false)
+      setIsLoading(false)
+      setMessage('Check access to continue with your current wallet.')
+    }
+    window.addEventListener(WALLET_CONTEXT_CHANGED, walletChanged)
+    const hidden = (): void => { if (document.visibilityState === 'hidden') walletChanged() }
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      window.removeEventListener(WALLET_CONTEXT_CHANGED, walletChanged)
+      document.removeEventListener('visibilitychange', hidden)
+    }
+  }, [currentPage, stopSpeech])
 
   return (
     <section className='reader'>
@@ -1719,12 +1795,31 @@ function Reader (): JSX.Element {
       {paymentUnconfirmed && <p>Check the original payment in your wallet activity, then check access again.</p>}
       {currentPage > 1 && imageUrl == null && (
         <div className='reader-controls'>
-          <button className={quotedPrice == null ? 'button' : 'button secondary'} type='button' disabled={isLoading} onClick={() => { void loadPage() }}>Check access</button>
-          {!isLoading && quotedPrice != null && <button className='button' type='button' onClick={() => { void loadPage(quotedPrice) }}>Unlock for {quotedPrice} sats</button>}
+          <button
+            className={quotedPrice == null ? 'button' : 'button secondary'} type='button' disabled={isLoading}
+            onClick={() => { void loadPage({ recheckIdentity: true }) }}
+          >
+            Check access
+          </button>
+          {!isLoading && quotedPrice != null && (
+            <button
+              className='button' type='button'
+              onClick={() => { void loadPage({ purchasePrice: quotedPrice.sats }) }}
+            >
+              Review purchase
+            </button>
+          )}
         </div>
       )}
-      {quotedPrice != null && <p>Review fees in your wallet before paying.</p>}
-      <WalletHelp message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined} inline={readOnlyWalletHelp} />
+      {quotedPrice != null && (
+        <p>Page price {quotedPrice.sats.toLocaleString()} {quotedPrice.chain === 'main' ? 'sats' : 'test sats'}. Review the total and any fees in your wallet.</p>
+      )}
+      <WalletHelp
+        message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined}
+        inline={readOnlyWalletHelp} onUseStandardWallet={readOnlyWalletHelp && !isLoading
+          ? () => { void loadPage({ standardWallet: true }) }
+          : undefined}
+      />
       {imageUrl != null && <img className='page-image' src={imageUrl} alt={`Rendered page ${currentPage}`} />}
       {pageText !== '' && <details className='page-text'><summary>Accessible page text</summary><p>{pageText}</p></details>}
     </section>

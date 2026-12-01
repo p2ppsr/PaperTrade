@@ -24,6 +24,16 @@ export class KnexPaymentReplayStore implements PaymentReplayStore {
   }
 }
 
+export async function claimReaderAccessChallenge (db: Knex, nonce: string, expiresAt: number): Promise<boolean> {
+  try {
+    await db('reader_access_challenges').insert({ nonce, expiresAt: new Date(expiresAt) })
+    return true
+  } catch (error) {
+    if (isDuplicate(error)) return false
+    throw error
+  }
+}
+
 export function createProtocolState (db: Knex): {
   sessionManager: KnexSessionManager
   replayStore: KnexPaymentReplayStore

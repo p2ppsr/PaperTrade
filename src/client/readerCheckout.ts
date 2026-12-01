@@ -1,10 +1,33 @@
-import type { WalletInterface } from '@bsv/sdk'
+import { AuthFetch, type WalletInterface } from '@bsv/sdk'
+import type { ReaderChain } from './readerNetwork'
 
 type CreateAction = WalletInterface['createAction']
 
-export function readerWalletIsSwitchingProfiles (error: unknown): boolean {
-  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
-  return /\bwallet (?:profile is changing|profile changed before this call started|changed\. check access again)\b/i.test(message)
+interface ReaderScope {
+  chain: ReaderChain
+  profile: string
+  origin: string
+  peerIdentity?: string
+  originator: string
+}
+
+let readerSession: { wallet: WalletInterface, scope: ReaderScope, fetcher: AuthFetch } | undefined
+
+export function clearReaderSession (): void {
+  readerSession = undefined
+}
+
+export function readerAccessSession (wallet: WalletInterface, scope: ReaderScope): AuthFetch {
+  const current = readerSession
+  if (current != null && scope.peerIdentity != null && current.wallet === wallet && current.scope.chain === scope.chain &&
+      current.scope.profile === scope.profile && current.scope.origin === scope.origin &&
+      current.scope.peerIdentity === scope.peerIdentity && current.scope.originator === scope.originator) {
+    return current.fetcher
+  }
+  const fetcher = new AuthFetch(readerWallet(wallet, undefined, scope.profile), undefined, undefined, scope.originator)
+  // Only an identified peer can reuse an earlier session within this document.
+  readerSession = scope.peerIdentity == null ? undefined : { wallet, scope, fetcher }
+  return fetcher
 }
 
 export function readerWallet (

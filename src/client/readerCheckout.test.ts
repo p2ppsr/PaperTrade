@@ -1,6 +1,10 @@
-import type { WalletInterface } from '@bsv/sdk'
+import { once } from 'node:events'
+import { createAuthMiddleware } from '@bsv/auth-express-middleware'
+import { PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk'
+import express from 'express'
 import { describe, expect, it, vi } from 'vitest'
-import { readerCheckout, readerWallet, readerWalletIsSwitchingProfiles } from './readerCheckout'
+import { clearReaderSession, readerAccessSession, readerCheckout, readerWallet } from './readerCheckout'
+import { checkReaderNetwork, readerWalletIsSwitchingProfiles } from './readerNetwork'
 
 const requestedPayment = {
   description: 'Unlock the page',
@@ -15,6 +19,80 @@ describe('Reader checkout', () => {
     expect(readerWalletIsSwitchingProfiles(new Error('Wallet authentication is unavailable.'))).toBe(false)
     expect(readerWalletIsSwitchingProfiles(new Error('Payment response lost.'))).toBe(false)
   })
+
+  it('retries only a wallet-startup network rejection and respects cancellation', async () => {
+    vi.useFakeTimers()
+    try {
+      const transitioning = new Error('Wallet profile is changing. Wait for it to finish before trying again.')
+      const getNetwork = vi.fn().mockRejectedValueOnce(transitioning).mockResolvedValue({ network: 'mainnet' })
+      const wallet = { getNetwork, getHeaderForHeight: vi.fn() }
+      const connected = checkReaderNetwork('main', wallet, new AbortController().signal)
+      await vi.advanceTimersByTimeAsync(750)
+      await expect(connected).resolves.toBeUndefined()
+      expect(getNetwork).toHaveBeenCalledTimes(2)
+
+      getNetwork.mockReset().mockRejectedValue(transitioning)
+      const controller = new AbortController()
+      const cancelled = expect(checkReaderNetwork('main', wallet, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+      await vi.advanceTimersByTimeAsync(1)
+      controller.abort()
+      await cancelled
+      await vi.advanceTimersByTimeAsync(750)
+      expect(getNetwork).toHaveBeenCalledOnce()
+
+      getNetwork.mockReset().mockRejectedValue(new Error('Wallet connection timed out.'))
+      await expect(checkReaderNetwork('main', wallet, new AbortController().signal)).rejects.toThrow('timed out')
+      expect(getNetwork).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses one genuine authenticated handshake for successive access checks on the same reader profile', async () => {
+    const merchant = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+    const wallet = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+    const patient = vi.fn()
+    wallet.createAction = patient
+    const app = express()
+    const handshake = vi.fn()
+    app.use(express.json())
+    app.use('/.well-known/auth', (_req, _res, next) => {
+      handshake()
+      next()
+    })
+    app.use(createAuthMiddleware({ wallet: merchant }))
+    app.get('/page', (_req, res) => res.json({ access: 'owned' }))
+    const server = app.listen(0, '127.0.0.1')
+    try {
+      await once(server, 'listening')
+      const address = server.address()
+      if (address == null || typeof address === 'string') throw new Error('Expected a bound HTTP port.')
+      const origin = `http://127.0.0.1:${address.port}`
+      const { publicKey: profile } = await wallet.getPublicKey({ identityKey: true })
+      const { publicKey: peerIdentity } = await merchant.getPublicKey({ identityKey: true })
+      const scope = { chain: 'ttn' as const, profile, origin, peerIdentity, originator: 'localhost' }
+      const first = readerAccessSession(wallet, scope)
+      const firstResult = await first.fetch(origin + '/page?purchase=check')
+      expect(firstResult.headers.get('x-bsv-auth-identity-key')).toBe(peerIdentity)
+      await expect(firstResult.json()).resolves.toEqual({ access: 'owned' })
+      const next = readerAccessSession(wallet, scope)
+      expect(next).toBe(first)
+      await expect((await next.fetch(origin + '/page?purchase=check')).json()).resolves.toEqual({ access: 'owned' })
+      expect(handshake).toHaveBeenCalledOnce()
+      expect(patient).not.toHaveBeenCalled()
+      expect(readerAccessSession(wallet, { ...scope, profile: peerIdentity })).not.toBe(first)
+      const afterChange = readerAccessSession(wallet, scope)
+      expect(afterChange).not.toBe(first)
+      expect(readerAccessSession(wallet, { ...scope, peerIdentity: undefined })).not.toBe(afterChange)
+    } finally {
+      clearReaderSession()
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => error == null ? resolve() : reject(error))
+      })
+    }
+  })
+
   it('lets an access check authenticate but never create a payment', async () => {
     const createAction = vi.fn()
     const getNetwork = vi.fn().mockResolvedValue({ network: 'testnet' })

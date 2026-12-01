@@ -16,9 +16,11 @@ import { asPositiveInteger, splitCommission } from './money.js'
 import { createServerWallet, replacePersistedServerKey } from './wallet.js'
 import { ensurePageText, getPublicationDir, processPublicationFile } from './content.js'
 import { STARTER_AUTHOR_NAME, STARTER_WORKS, starterCoverPath, starterWorkById, type StarterWork, writeStarterPdf } from './starterWorks.js'
-import { appManifest, metaForPath, renderHtmlShell, robotsTxt, sitemapXml, walletManifest, type PublicPublicationMeta } from './web.js'
+import { appManifest, hostingOrigin, metaForPath, renderHtmlShell, robotsTxt, sitemapXml, walletManifest, type PublicPublicationMeta } from './web.js'
 import { isPublishedPageNumber, paymentForPaidPagesOnly } from './paymentRouting.js'
-import { createProtocolState } from './protocolState.js'
+import { claimReaderAccessChallenge, createProtocolState } from './protocolState.js'
+import { createReaderAccess } from './readerAccess.js'
+import { READER_ACCESS_HEADER, READER_ACCESS_VERSION } from '../shared/readerAccess.js'
 import { setPageResponseCachePolicy } from './pageResponseCache.js'
 import { deleteStoredDirectory, readStoredFile, storeBuffer, storedFileExists } from './objectStorage.js'
 
@@ -46,6 +48,7 @@ const USERCOM_SOURCE = 'papertrade'
 
 interface AuthenticatedRequest extends Request {
   auth?: { identityKey: string }
+  readerAccessIdentityKey?: string
   payment?: { satoshisPaid: number, accepted?: boolean, tx?: string }
   requestId?: string
 }
@@ -115,6 +118,10 @@ interface ClientTelemetryEvent {
 function identityKeyOf (req: Request): string | undefined {
   const identityKey = (req as AuthenticatedRequest).auth?.identityKey
   return identityKey === 'unknown' ? undefined : identityKey
+}
+
+function paidReaderIdentity (req: Request): string | undefined {
+  return identityKeyOf(req) ?? (req as AuthenticatedRequest).readerAccessIdentityKey
 }
 
 function textField (value: unknown, maxLength: number): string | null {
@@ -505,7 +512,7 @@ async function calculatePagePrice (req: Request): Promise<number> {
     .where({ id: req.params.id, status: 'published' })
     .first()
   if (publication == null) return 0
-  const readerIdentityKey = identityKeyOf(req)
+  const readerIdentityKey = paidReaderIdentity(req)
   if (await hasReadablePageAccess(publication.id, pageNumber, readerIdentityKey)) return 0
   const settings = await getSettings()
   return Number(settings.price_per_page_sats)
@@ -518,7 +525,7 @@ async function requireReaderForPaidPage (req: Request, res: Response, next: Next
       next()
       return
     }
-    const readerIdentityKey = identityKeyOf(req)
+    const readerIdentityKey = paidReaderIdentity(req)
     if (readerIdentityKey == null) {
       res.status(401).json({ status: 'error', message: 'Authenticate with a BRC100 wallet to read paid pages' })
       return
@@ -542,9 +549,9 @@ async function sendPublicationPageImage (
     return
   }
 
-  const readerIdentityKey = identityKeyOf(req)
+  const readerIdentityKey = access === 'reader' ? paidReaderIdentity(req) : identityKeyOf(req)
   const satsPaid = Number((req as AuthenticatedRequest).payment?.satoshisPaid ?? 0)
-  if (pageNumber > 1 && readerIdentityKey != null && satsPaid > 0) {
+  if (pageNumber > 1 && readerIdentityKey != null && readerIdentityKey === identityKeyOf(req) && satsPaid > 0) {
     const settings = await getSettings()
     const { commissionSats, authorSats } = splitCommission(satsPaid, Number(settings.commission_bps))
     const paymentId = randomUUID()
@@ -935,6 +942,15 @@ async function createApp (): Promise<express.Express> {
   await fs.mkdir(DATA_DIR, { recursive: true })
   await db.migrate.latest()
   const walletBootstrap = await createServerWallet()
+  const readerOrigin = hostingOrigin()
+  const readerAccess = createReaderAccess({
+    secret: walletBootstrap.privateKeyHex,
+    origin: readerOrigin,
+    chain: walletBootstrap.network.chain,
+    merchant: walletBootstrap.publicKey,
+    wallet: walletBootstrap.wallet,
+    consumeNonce: async (nonce, expiresAt) => await claimReaderAccessChallenge(db, nonce, expiresAt)
+  })
 
   async function getServerWalletBalance (): Promise<number> {
     const wallet = walletBootstrap.wallet
@@ -1097,7 +1113,9 @@ async function createApp (): Promise<express.Express> {
         service: 'papertrade',
         setupComplete: Boolean(settings.setup_complete),
         serverPublicKey: walletBootstrap.publicKey,
-        walletChain: walletBootstrap.network.chain
+        walletChain: walletBootstrap.network.chain,
+        readerAccessVersion: READER_ACCESS_VERSION,
+        readerOrigin
       })
     } catch {
       res.status(503).json({ ok: false, service: 'papertrade' })
@@ -1126,6 +1144,38 @@ async function createApp (): Promise<express.Express> {
   })
 
   const api = express.Router()
+
+  const requireReaderOrigin = (req: Request, res: Response, next: NextFunction): void => {
+    res.setHeader('Cache-Control', 'private, no-store')
+    const fetchSite = req.get('sec-fetch-site')
+    if (req.get('origin') !== readerOrigin || (fetchSite != null && fetchSite !== 'same-origin')) {
+      res.status(403).json({ code: 'READER_ORIGIN_MISMATCH' })
+      return
+    }
+    next()
+  }
+
+  api.post('/reader/challenge', requireReaderOrigin, (req, res) => {
+    const challenge = readerAccess.challenge(req.body?.profile, req.body?.publication)
+    if (challenge == null) {
+      res.status(400).json({ code: 'READER_CHALLENGE_INVALID' })
+      return
+    }
+    res.json({ challenge })
+  })
+
+  api.post('/reader/session', requireReaderOrigin, async (req, res, next) => {
+    try {
+      const credential = await readerAccess.authenticate(req.body?.challenge, req.body?.signature)
+      if (credential == null) {
+        res.status(403).json({ code: 'READER_PROOF_INVALID' })
+        return
+      }
+      res.json({ credential })
+    } catch (error) {
+      next(error)
+    }
+  })
 
   api.post('/telemetry', async (req, res, next) => {
     try {
@@ -1324,7 +1374,24 @@ async function createApp (): Promise<express.Express> {
     }
   }
 
-  api.get('/publications/:id/pages/:pageNumber', requireReaderForPaidPage, verifyReaderPage, async (req, res, next) => {
+  api.get('/publications/:id/pages/:pageNumber', (req, res, next) => {
+    const credential = req.get(READER_ACCESS_HEADER)
+    if (credential == null) {
+      next()
+      return
+    }
+    res.setHeader('Cache-Control', 'private, no-store')
+    const origin = req.get('origin')
+    const fetchSite = req.get('sec-fetch-site')
+    const profile = readerAccess.readProfile(credential, req.params.id)
+    if (req.query.purchase !== 'check' || (origin != null && origin !== readerOrigin) ||
+        (fetchSite != null && fetchSite !== 'same-origin') || profile == null) {
+      res.status(403).json({ code: 'READER_ACCESS_EXPIRED' })
+      return
+    }
+    ;(req as AuthenticatedRequest).readerAccessIdentityKey = profile
+    next()
+  }, requireReaderForPaidPage, verifyReaderPage, async (req, res, next) => {
     try {
       if (req.query.purchase !== 'check') {
         paidPagePaymentMiddleware(req, res, next)
@@ -2126,7 +2193,10 @@ createApp()
     const pruneSessions = (): void => {
       if (pruning) return
       pruning = true
-      void protocolState.sessionManager.pruneExpiredSessions()
+      void Promise.all([
+        protocolState.sessionManager.pruneExpiredSessions(),
+        db('reader_access_challenges').where('expiresAt', '<', new Date()).del()
+      ])
         .catch(() => { console.warn('Expired authentication session cleanup failed') })
         .finally(() => { pruning = false })
     }
