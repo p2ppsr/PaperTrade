@@ -2,6 +2,11 @@ import type { WalletInterface } from '@bsv/sdk'
 
 type CreateAction = WalletInterface['createAction']
 
+export function readerWalletIsSwitchingProfiles (error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  return /\bwallet (?:profile is changing|changed\. check access again)\b/i.test(message)
+}
+
 export function readerWallet (
   wallet: WalletInterface,
   authorize?: (create: CreateAction) => CreateAction,

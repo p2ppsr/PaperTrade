@@ -35,7 +35,7 @@ import {
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, readPaperTradeServerChain } from './readerNetwork'
-import { readerCheckout, readerWallet } from './readerCheckout'
+import { readerCheckout, readerWallet, readerWalletIsSwitchingProfiles } from './readerCheckout'
 
 type WalletSubstrate = 'auto' | 'json-api' | 'secure-json-api' | 'react-native' | 'Cicada' | 'XDM' | 'window.CWI'
 
@@ -1652,8 +1652,11 @@ function Reader (): JSX.Element {
       if (signal.aborted || isAbortError(err)) return
       const pending = currentPage > 1 && paymentPending()
       setPaymentUnconfirmed(pending)
-      const nextMessage = friendlyErrorMessage(err, 'Unable to load page')
-      setMessage(pending ? 'We couldn’t confirm access yet.' : nextMessage)
+      const profileSwitch = currentPage > 1 && !buying && readerWalletIsSwitchingProfiles(err)
+      const nextMessage = profileSwitch
+        ? 'Wait for your wallet to finish switching profiles. Checking access is free.'
+        : friendlyErrorMessage(err, 'Unable to load page')
+      setMessage(profileSwitch || !pending ? nextMessage : 'We couldn’t confirm access yet.')
       const eventName = currentPage === 1 ? 'reader.first_page_failed' : 'reader.paid_page_failed'
       postSignal(eventName, usercomMetadata({ name: eventName, surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, message: nextMessage } }))
     } finally {
@@ -1688,10 +1691,10 @@ function Reader (): JSX.Element {
       {speechMessage !== '' && <p className='empty' role='status'>{speechMessage}</p>}
       {message !== '' && !isWalletHelpMessage(message) && <p className='empty' role='status'>{message}</p>}
       {paymentUnconfirmed && <p>Check the original payment in your wallet activity, then check access again.</p>}
-      {currentPage > 1 && !isLoading && imageUrl == null && (
+      {currentPage > 1 && imageUrl == null && (
         <div className='reader-controls'>
-          <button className={quotedPrice == null ? 'button' : 'button secondary'} type='button' onClick={() => { void loadPage() }}>Check access</button>
-          {quotedPrice != null && <button className='button' type='button' onClick={() => { void loadPage(quotedPrice) }}>Unlock for {quotedPrice} sats</button>}
+          <button className={quotedPrice == null ? 'button' : 'button secondary'} type='button' disabled={isLoading} onClick={() => { void loadPage() }}>Check access</button>
+          {!isLoading && quotedPrice != null && <button className='button' type='button' onClick={() => { void loadPage(quotedPrice) }}>Unlock for {quotedPrice} sats</button>}
         </div>
       )}
       {quotedPrice != null && <p>Review fees in your wallet before paying.</p>}

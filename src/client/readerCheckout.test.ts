@@ -1,6 +1,6 @@
 import type { WalletInterface } from '@bsv/sdk'
 import { describe, expect, it, vi } from 'vitest'
-import { readerCheckout, readerWallet } from './readerCheckout'
+import { readerCheckout, readerWallet, readerWalletIsSwitchingProfiles } from './readerCheckout'
 
 const requestedPayment = {
   description: 'Unlock the page',
@@ -8,6 +8,12 @@ const requestedPayment = {
 }
 
 describe('Reader checkout', () => {
+  it('recognizes a temporary profile transition without classifying unrelated wallet failures', () => {
+    expect(readerWalletIsSwitchingProfiles(new Error('Wallet profile is changing. Wait for it to finish before trying again.'))).toBe(true)
+    expect(readerWalletIsSwitchingProfiles('Wallet authentication: Your wallet changed. Check access again.')).toBe(true)
+    expect(readerWalletIsSwitchingProfiles(new Error('Wallet authentication is unavailable.'))).toBe(false)
+    expect(readerWalletIsSwitchingProfiles(new Error('Payment response lost.'))).toBe(false)
+  })
   it('lets an access check authenticate but never create a payment', async () => {
     const createAction = vi.fn()
     const getNetwork = vi.fn().mockResolvedValue({ network: 'testnet' })
