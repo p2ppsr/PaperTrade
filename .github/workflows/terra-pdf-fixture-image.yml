@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      SOURCE_COMMIT: '60fb6fe5645da616355270d65f7503b154bc7948'
+      SOURCE_COMMIT: 'a319cda275c7ebef29f10bf5f48e6fd51652cdd1'
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
       - name: Check out the exact PaperTrade application source
