@@ -25,62 +25,24 @@
     "repositoryUrl": "https://github.com/p2ppsr/PaperTrade",
     "supportUrl": "https://usercom.babbage.systems/",
     "groupPermissions": {
-      "description": "Read, publish, and receive PaperTrade payouts.",
+      "description": "Check which pages you can read and connect securely to PaperTrade. Any purchase is reviewed separately in your wallet.",
       "protocolPermissions": [
-        { "protocolID": [2, "server hmac"], "counterparty": "self", "description": "Authenticate PaperTrade server challenges." },
-        { "protocolID": [1, "identity key retrieval"], "description": "Use your identity key for BRC100 login." },
-        { "protocolID": [2, "auth message signature"], "counterparty": "self", "description": "Sign in to PaperTrade." },
-        { "protocolID": [2, "3241645161d8"], "counterparty": "self", "description": "Receive author payouts." },
-        { "protocolID": [1, "action label papertrade"], "description": "Label PaperTrade wallet actions." },
-        { "protocolID": [1, "identity resolution"], "description": "Show readable identity cards." }
+        {"protocolID": [2, "server hmac"], "counterparty": "self", "description": "Check that the PaperTrade connection is genuine."},
+        {"protocolID": [1, "identity key retrieval"], "description": "Recognize your wallet and the pages you have already unlocked."}
       ],
-      "spendingAuthorization": {
-        "amount": 100000,
-        "duration": 2592000,
-        "description": "Pay for pages and funding."
-      },
-      "basketAccess": [
-        { "basket": "papertrade-payouts", "description": "Track received payouts." }
-      ],
+      "basketAccess": [],
       "certificateAccess": []
-    },
-    "counterpartyPermissions": {
-      "description": "Trust the PaperTrade server for direct payout flows.",
-      "protocols": [
-        { "protocolName": "auth message signature", "description": "Authenticate server requests." },
-        { "protocolName": "3241645161d8", "description": "Receive BRC29 payouts." },
-        { "protocolName": "wallet payment", "description": "Internalize payout outputs." }
-      ]
     }
   },
   "babbage": {
     "groupPermissions": {
-      "description": "Read, publish, and receive PaperTrade payouts.",
+      "description": "Check which pages you can read and connect securely to PaperTrade. Any purchase is reviewed separately in your wallet.",
       "protocolPermissions": [
-        { "protocolID": [2, "server hmac"], "counterparty": "self", "description": "Authenticate PaperTrade server challenges." },
-        { "protocolID": [1, "identity key retrieval"], "description": "Use your identity key for BRC100 login." },
-        { "protocolID": [2, "auth message signature"], "counterparty": "self", "description": "Sign in to PaperTrade." },
-        { "protocolID": [2, "3241645161d8"], "counterparty": "self", "description": "Receive author payouts." },
-        { "protocolID": [1, "action label papertrade"], "description": "Label PaperTrade wallet actions." },
-        { "protocolID": [1, "identity resolution"], "description": "Show readable identity cards." }
+        {"protocolID": [2, "server hmac"], "counterparty": "self", "description": "Check that the PaperTrade connection is genuine."},
+        {"protocolID": [1, "identity key retrieval"], "description": "Recognize your wallet and the pages you have already unlocked."}
       ],
-      "spendingAuthorization": {
-        "amount": 100000,
-        "duration": 2592000,
-        "description": "Pay for pages and funding."
-      },
-      "basketAccess": [
-        { "basket": "papertrade-payouts", "description": "Track received payouts." }
-      ],
+      "basketAccess": [],
       "certificateAccess": []
-    },
-    "counterpartyPermissions": {
-      "description": "Trust the PaperTrade server for direct payout flows.",
-      "protocols": [
-        { "protocolName": "auth message signature", "description": "Authenticate server requests." },
-        { "protocolName": "3241645161d8", "description": "Receive BRC29 payouts." },
-        { "protocolName": "wallet payment", "description": "Internalize payout outputs." }
-      ]
     }
   }
 }
