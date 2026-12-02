@@ -21,3 +21,31 @@ wallet conversion, recovery, creator supply, and settlement.
 Each flow defines its own production preflight, wallet/device matrix, safety
 limits, user steps, acceptance criteria, telemetry expectations, performance
 thresholds, and evidence requirements.
+
+## Interrupted paid reading on Terra
+
+Run the following addition to the paid-page and reread journeys on the guarded
+PDF fixture with an isolated, funded Terra wallet. Pin the fixture image and
+wallet artifact. Use two fresh locked pages and independently read the wallet
+balance, merchant payment and entitlement records for each case.
+
+1. Cancel the wallet review before signing. Check access again and verify
+   zero debits, payments and entitlements.
+2. On a fresh page, approve once and interrupt after the wallet returns the
+   signed payment and before it reaches the merchant. Quit and reopen the
+   same reader. **Check access** must make no payment request. Choose **Retry
+   original delivery** once. Require the original payment and entitlement,
+   one total debit that matches the quoted total, and no additional approval
+   to spend.
+3. On the other fresh page, interrupt after the merchant receives the
+   payment. Reopen and use **Check access**. Verify one entitlement and the
+   same debit with no second delivery. Switch wallet profiles and verify
+   the other profile cannot retry or read the original purchase.
+4. Separately interrupt before any signed result reaches the browser. A
+   pending attempt without a saved payment must remain pending. Confirm
+   that the user can tell the result is unknown and cannot buy the same page
+   again until the original is resolved.
+
+Check the rendered controls on both mobile browsers and the desktop wallet.
+Record the stage, observed control, effect and device fidelity. Keep payment
+envelopes and private wallet records in the scoped evidence store.

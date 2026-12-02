@@ -35,8 +35,12 @@ import {
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, type ReaderChain } from './readerNetwork'
-import { clearReaderSession, readerAccessSession, readerCheckout, ReaderPaymentDeclinedError, readerWallet } from './readerCheckout'
+import { clearReaderSession, readerAccessSession, readerCheckout, ReaderPaymentDeclinedError, readerWallet, retryReaderPayment } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
+import {
+  clearReaderPayment, matchingReaderPayment, readerPaymentDerivation, readerPaymentHeader, readReaderPayment,
+  reserveReaderPayment, saveReaderPayment, type ReaderPaymentScope, type SavedReaderPayment
+} from './readerPaymentJournal'
 import { READER_ACCESS_VERSION } from '../shared/readerAccess'
 
 type WalletSubstrate = 'auto' | 'json-api' | 'secure-json-api' | 'react-native' | 'Cicada' | 'XDM' | 'window.CWI'
@@ -608,32 +612,42 @@ async function pageFetch (
   publication: string,
   pageNumber: number,
   signal: AbortSignal,
-  bindProfile: (identity: string) => void,
-  request: { authorize?: ReturnType<typeof readerCheckout>, recheckIdentity?: boolean, standardWallet?: boolean }
+  bindProfile: (identity: string, scope?: ReaderPaymentScope) => Promise<string | undefined>,
+  request: { authorize?: ReturnType<typeof readerCheckout>, recheckIdentity?: boolean, standardWallet?: boolean, retryOriginal?: boolean }
 ): Promise<{ response: Response, chain?: ReaderChain }> {
   const pageUrl = withFormatJson(url)
   if (pageNumber === 1) return { response: await fetch(pageUrl, { signal }) }
   const { chain, peerIdentity, readerOrigin, accessVersion } = await readPaperTradeServerNetwork(signal)
-  const { authorize, recheckIdentity, standardWallet } = request
+  const { authorize, recheckIdentity, standardWallet, retryOriginal } = request
   const purchase = authorize != null
   const currentWallet = getWallet()
   const origin = window.location.origin
+  const paymentScope = peerIdentity == null ? undefined : { chain, origin, peer: peerIdentity }
   const readerScope = !purchase && standardWallet !== true && peerIdentity != null && readerOrigin === origin && accessVersion === READER_ACCESS_VERSION
     ? { chain, peerIdentity, origin, publication }
     : undefined
   const observesWalletContext = (window as Window & { metanetWalletContextEvents?: boolean }).metanetWalletContextEvents === true
-  if (readerScope != null && observesWalletContext && recheckIdentity !== true) {
+  if (readerScope != null && observesWalletContext && recheckIdentity !== true && retryOriginal !== true) {
     const visit = currentReaderVisit(currentWallet, readerScope)
     if (visit != null) {
-      bindProfile(visit.profile)
+      await bindProfile(visit.profile, paymentScope)
       return { chain, response: await fetchReaderVisitPage(pageUrl, visit, signal) }
     }
   }
-  if (purchase) await assertPaperTradeWalletNetwork(chain, currentWallet)
+  if (purchase || retryOriginal === true) await assertPaperTradeWalletNetwork(chain, currentWallet)
   else await checkReaderNetwork(chain, currentWallet, signal)
   const { publicKey: identity } = await currentWallet.getPublicKey({ identityKey: true })
-  bindProfile(identity)
+  const original = await bindProfile(identity, paymentScope)
   signal.throwIfAborted()
+  if (retryOriginal === true) {
+    if (original == null || paymentScope == null) {
+      throw new Error('No original payment is ready to retry. Check access with the original wallet.')
+    }
+    const response = await retryReaderPayment(absoluteRequestUrl(pageUrl), currentWallet, {
+      chain, profile: identity, origin, peerIdentity: paymentScope.peer, originator: WALLET_ORIGINATOR
+    }, original, signal)
+    return { chain, response }
+  }
   if (readerScope != null) {
     const visit = currentReaderVisit(currentWallet, readerScope, identity) ??
       await startReaderVisit(currentWallet, readerScope, identity, API, WALLET_ORIGINATOR, signal)
@@ -1535,6 +1549,7 @@ function Reader (): JSX.Element {
   const [quotedPrice, setQuotedPrice] = useState<{ sats: number, chain: ReaderChain } | null>(null)
   const [paymentApproved, setPaymentApproved] = useState(false)
   const [paymentUnconfirmed, setPaymentUnconfirmed] = useState(false)
+  const [canRetryPayment, setCanRetryPayment] = useState(false)
   const [readOnlyWalletHelp, setReadOnlyWalletHelp] = useState(false)
   const readerRequest = useRef<AbortController | null>(null)
   const [pageText, setPageText] = useState('')
@@ -1623,8 +1638,8 @@ function Reader (): JSX.Element {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
   }, [id, currentPage])
 
-  const loadPage = useCallback(async (options: { purchasePrice?: number, recheckIdentity?: boolean, standardWallet?: boolean } = {}): Promise<void> => {
-    const { purchasePrice, recheckIdentity, standardWallet } = options
+  const loadPage = useCallback(async (options: { purchasePrice?: number, recheckIdentity?: boolean, standardWallet?: boolean, retryOriginal?: boolean } = {}): Promise<void> => {
+    const { purchasePrice, recheckIdentity, standardWallet, retryOriginal } = options
     const buying = purchasePrice != null
     if (readerRequest.current != null) return
     const controller = new AbortController()
@@ -1632,10 +1647,16 @@ function Reader (): JSX.Element {
     const { signal } = controller
     const pendingPrefix = `papertrade.pendingPagePayment:${id}:${currentPage}:`
     let pendingKey: string | undefined
-    const bindProfile = (identity: string): void => {
+    let paymentScope: ReaderPaymentScope | undefined
+    let savedPayment: SavedReaderPayment | undefined
+    const bindProfile = async (identity: string, scope?: ReaderPaymentScope): Promise<string | undefined> => {
       pendingKey = pendingPrefix + Utils.toHex(Hash.sha256(Utils.toArray(identity, 'hex')))
+      paymentScope = scope
+      savedPayment = await readReaderPayment(pendingKey).catch(() => undefined)
+      return scope == null ? undefined : matchingReaderPayment(savedPayment, scope)
     }
     const paymentPending = (): boolean => {
+      if (savedPayment != null) return true
       try {
         const storage = window.localStorage
         return pendingKey == null
@@ -1643,20 +1664,41 @@ function Reader (): JSX.Element {
           : storage.getItem(pendingKey) != null
       } catch { return false }
     }
-    const clearPaymentPending = (): void => {
+    const clearPaymentPending = async (): Promise<void> => {
       if (pendingKey != null) {
+        if (savedPayment != null) await clearReaderPayment(pendingKey, savedPayment.id).catch(() => {})
+        savedPayment = undefined
         try { window.localStorage.removeItem(pendingKey) } catch {}
       }
     }
     const authorizedCheckout = purchasePrice == null
       ? undefined
-      : readerCheckout(purchasePrice, currentPage, signal, () => {
-        if (pendingKey == null) throw new Error('Check access with the wallet you want to use.')
+      : readerCheckout(purchasePrice, currentPage, signal, async recipient => {
+        if (pendingKey == null || paymentScope == null || readerPaymentDerivation(recipient, paymentScope.peer) == null) {
+          throw new Error('PaperTrade could not confirm the payment recipient. Nothing was sent.')
+        }
         if (paymentPending()) throw new Error('Check access for the original payment.')
-        window.localStorage.setItem(pendingKey, '1')
-      }, clearPaymentPending, () => setPaymentApproved(true))
-    const renderImage = (image: ReaderPageImage, cacheHit: boolean): void => {
-      if (image.accessMode === 'owned' || image.accessMode === 'paid') clearPaymentPending()
+        try {
+          savedPayment = await reserveReaderPayment(pendingKey, paymentScope)
+        } catch {
+          savedPayment = await readReaderPayment(pendingKey).catch(() => undefined)
+          throw new Error(savedPayment == null ? 'This device could not save the purchase. Nothing was sent.' : 'Check access for the original payment.')
+        }
+        try { window.localStorage.setItem(pendingKey, '1') } catch {}
+        return savedPayment.id
+      }, clearPaymentPending, () => setPaymentApproved(true), async (recipient, tx) => {
+        if (pendingKey == null || paymentScope == null || savedPayment == null) return
+        const header = readerPaymentHeader(recipient, tx, paymentScope.peer)
+        if (header != null) {
+          try {
+            await saveReaderPayment(pendingKey, savedPayment.id, header)
+            savedPayment = { ...savedPayment, header }
+          } catch {}
+        }
+      })
+    const renderImage = async (image: ReaderPageImage, cacheHit: boolean): Promise<void> => {
+      if (image.accessMode === 'owned' || image.accessMode === 'paid') await clearPaymentPending()
+      signal.throwIfAborted()
       setImageUrl(image.src)
       setPageText(image.text)
       setMessage('')
@@ -1684,13 +1726,14 @@ function Reader (): JSX.Element {
     setQuotedPrice(null)
     setPaymentApproved(false)
     setPaymentUnconfirmed(false)
+    setCanRetryPayment(false)
     setReadOnlyWalletHelp(false)
-    setMessage(currentPage === 1 ? 'Loading page…' : buying ? 'Waiting for your wallet…' : 'Checking access…')
+    setMessage(currentPage === 1 ? 'Loading page…' : buying ? 'Waiting for your wallet…' : retryOriginal === true ? 'Checking the original payment…' : 'Checking access…')
     setIsLoading(true)
     try {
       const cachedImage = currentPage === 1 ? cachedReaderPageImage(id, currentPage) : undefined
       if (cachedImage != null) {
-        renderImage(cachedImage, true)
+        await renderImage(cachedImage, true)
         return
       }
       if (currentPage > 1) {
@@ -1700,7 +1743,8 @@ function Reader (): JSX.Element {
       const { response: res, chain } = await pageFetch(`${API}/publications/${id}/pages/${currentPage}`, id, currentPage, signal, bindProfile, {
         authorize: authorizedCheckout,
         recheckIdentity,
-        standardWallet
+        standardWallet,
+        retryOriginal
       })
       signal.throwIfAborted()
       if (!buying && currentPage > 1 && res.status === 409) {
@@ -1710,6 +1754,7 @@ function Reader (): JSX.Element {
           const pending = paymentPending()
           const price: unknown = locked.priceSats
           setPaymentUnconfirmed(pending)
+          setCanRetryPayment(paymentScope != null && matchingReaderPayment(savedPayment, paymentScope) != null)
           setMessage(pending ? 'We couldn’t confirm access yet.' : 'This page is locked.')
           if (!pending && chain != null && typeof price === 'number' && Number.isSafeInteger(price) && price > 0) setQuotedPrice({ sats: price, chain })
           return
@@ -1719,7 +1764,7 @@ function Reader (): JSX.Element {
       const image = await responseToPageImage(res, 'Page request failed', currentPage > 1, signal)
       signal.throwIfAborted()
       if (currentPage === 1) rememberReaderPageImage(id, currentPage, image)
-      renderImage(image, false)
+      await renderImage(image, false)
     } catch (err) {
       if (signal.aborted || (!buying && isAbortError(err))) return
       setPaymentApproved(false)
@@ -1729,6 +1774,7 @@ function Reader (): JSX.Element {
       }
       const pending = currentPage > 1 && paymentPending()
       setPaymentUnconfirmed(pending)
+      setCanRetryPayment(paymentScope != null && matchingReaderPayment(savedPayment, paymentScope) != null)
       const profileSwitch = currentPage > 1 && !buying && readerWalletIsSwitchingProfiles(err)
       const nextMessage = profileSwitch
         ? 'Your wallet is getting ready. Checking access is free.'
@@ -1826,8 +1872,19 @@ function Reader (): JSX.Element {
                 Review purchase
               </button>
             )}
+            {!isLoading && canRetryPayment && (
+              <button className='button' type='button' onClick={() => { void loadPage({ retryOriginal: true }) }}>
+                Retry original delivery
+              </button>
+            )}
           </div>
-          {paymentUnconfirmed && <p>Check the original payment in your wallet activity, then check access again.</p>}
+          {paymentUnconfirmed && (
+            <p>
+              {canRetryPayment
+                ? 'Retrying delivery uses the saved payment. You won’t pay again.'
+                : 'Check the original payment in your wallet activity before paying again.'}
+            </p>
+          )}
         </div>
       )}
       <WalletHelp

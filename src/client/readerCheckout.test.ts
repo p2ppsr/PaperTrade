@@ -4,8 +4,9 @@ import { createAuthMiddleware } from '@bsv/auth-express-middleware'
 import { PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk'
 import express from 'express'
 import { describe, expect, it, vi } from 'vitest'
-import { clearReaderSession, readerAccessSession, readerCheckout, ReaderPaymentDeclinedError, readerWallet } from './readerCheckout'
+import { clearReaderSession, readerAccessSession, readerCheckout, ReaderPaymentDeclinedError, readerWallet, retryReaderPayment } from './readerCheckout'
 import { checkReaderNetwork, readerWalletIsSwitchingProfiles } from './readerNetwork'
+import { matchingReaderPayment, readerPaymentHeader } from './readerPaymentJournal'
 
 const requestedPayment = {
   description: 'Unlock the page',
@@ -101,6 +102,80 @@ describe('Reader checkout', () => {
     await expect(wallet.getNetwork({})).resolves.toEqual({ network: 'testnet' })
     await expect(wallet.createAction(requestedPayment)).rejects.toThrow('Checking access does not allow a payment.')
     expect(createAction).not.toHaveBeenCalled()
+  })
+
+  it('protects the original payment scope and retains the signed bytes through an interrupted checkout', async () => {
+    const scope = { chain: 'ttn' as const, peer: 'merchant', origin: 'https://papertrade.example' }
+    const recipient = {
+      ...requestedPayment.outputs[0],
+      customInstructions: JSON.stringify({ payee: scope.peer, derivationPrefix: 'prefix', derivationSuffix: 'suffix' })
+    }
+    const controller = new AbortController()
+    const persist = vi.fn()
+    const approved = vi.fn()
+    const create = vi.fn(async () => {
+      controller.abort()
+      return { tx: Uint8Array.of(1, 2, 3) }
+    })
+    const authorize = readerCheckout(25, 2, controller.signal, () => 'attempt', vi.fn(), approved, persist)
+    await authorize(create)({ ...requestedPayment, outputs: [recipient] })
+    expect(create.mock.calls[0]).toEqual([expect.objectContaining({ labels: ['papertrade purchase attempt'] }), undefined])
+    expect(persist).toHaveBeenCalledWith(recipient, Uint8Array.of(1, 2, 3))
+    expect(approved).not.toHaveBeenCalled()
+    expect(readerPaymentHeader(recipient, [1, 2, 3], 'other peer')).toBeUndefined()
+    const saved = { id: 'attempt', scope, header: readerPaymentHeader(recipient, [1, 2, 3], scope.peer) }
+    expect(JSON.parse(matchingReaderPayment(saved, scope) ?? '')).toEqual({
+      derivationPrefix: 'prefix', derivationSuffix: 'suffix', transaction: 'AQID'
+    })
+    expect(matchingReaderPayment(saved, { ...scope, chain: 'main' })).toBeUndefined()
+    expect(matchingReaderPayment(saved, { ...scope, peer: 'other' })).toBeUndefined()
+  })
+
+  it('checks access under merchant authentication and retries only the same saved payment', async () => {
+    const merchant = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+    const wallet = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+    wallet.createAction = vi.fn()
+    const app = express()
+    const received = vi.fn()
+    let owned = false
+    app.use(express.json())
+    app.use(createAuthMiddleware({ wallet: merchant }))
+    app.get('/page', (req, res) => {
+      if (req.query.purchase === 'check') {
+        expect(req.get('x-bsv-payment')).toBeUndefined()
+        res.status(owned ? 200 : 409).json(owned ? { access: 'owned' } : { code: 'PAGE_LOCKED' })
+        return
+      }
+      received(req.get('x-bsv-payment'))
+      owned = true
+      res.json({ access: 'paid' })
+    })
+    const server = app.listen(0, '127.0.0.1')
+    try {
+      await once(server, 'listening')
+      const address = server.address()
+      if (address == null || typeof address === 'string') throw new Error('Expected a bound HTTP port.')
+      const origin = `http://127.0.0.1:${address.port}`
+      const { publicKey: profile } = await wallet.getPublicKey({ identityKey: true })
+      const { publicKey: peerIdentity } = await merchant.getPublicKey({ identityKey: true })
+      const scope = { chain: 'ttn' as const, profile, origin, peerIdentity, originator: 'localhost' }
+      const original = JSON.stringify({ derivationPrefix: 'prefix', derivationSuffix: 'suffix', transaction: 'AQID' })
+      const signal = new AbortController().signal
+      await expect(retryReaderPayment(origin + '/page', wallet, { ...scope, peerIdentity: profile }, original, signal))
+        .rejects.toThrow('could not verify')
+      expect(received).not.toHaveBeenCalled()
+      const first = await retryReaderPayment(origin + '/page', wallet, scope, original, signal)
+      await expect(first.json()).resolves.toEqual({ access: 'paid' })
+      const reopened = await retryReaderPayment(origin + '/page', wallet, scope, original, signal)
+      await expect(reopened.json()).resolves.toEqual({ access: 'owned' })
+      expect(received).toHaveBeenCalledExactlyOnceWith(original)
+      expect(wallet.createAction).not.toHaveBeenCalled()
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => error == null ? resolve() : reject(error))
+      })
+    }
   })
 
   it('authorizes the quoted amount once even if checkout creates a new client', async () => {
