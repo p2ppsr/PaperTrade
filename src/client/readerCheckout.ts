@@ -9,6 +9,23 @@ export class ReaderPaymentDeclinedError extends Error {
   }
 }
 
+function explicitWalletDenial (error: unknown): boolean {
+  return error != null && typeof error === 'object' && (
+    Object.getOwnPropertyDescriptor(error, 'code')?.value === 'ERR_PERMISSION_DENIED' ||
+    Object.getOwnPropertyDescriptor(error, 'permissionDenied')?.value === true
+  )
+}
+
+export function readerAccessWasDeclined (error: unknown): boolean {
+  if (explicitWalletDenial(error)) return true
+  // Older wallet bridges sometimes preserve only the denial message.
+  // Treat that text as a read result. Checkout requires explicit error metadata.
+  const message: unknown = error != null && typeof error === 'object'
+    ? Object.getOwnPropertyDescriptor(error, 'message')?.value
+    : error
+  return typeof message === 'string' && /^the user has denied the request for permission\.?$/i.test(message.trim())
+}
+
 interface ReaderScope {
   chain: ReaderChain
   profile: string
@@ -95,10 +112,7 @@ export function readerCheckout (
       }, originator)
     } catch (error) {
       // A wallet bridge can return an error from a separate WebView JavaScript realm.
-      if (error != null && typeof error === 'object' && (
-        Object.getOwnPropertyDescriptor(error, 'code')?.value === 'ERR_PERMISSION_DENIED' ||
-        Object.getOwnPropertyDescriptor(error, 'permissionDenied')?.value === true
-      )) {
+      if (explicitWalletDenial(error)) {
         await cancelPayment()
         throw new ReaderPaymentDeclinedError()
       }

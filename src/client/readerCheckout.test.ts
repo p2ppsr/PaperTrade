@@ -4,7 +4,7 @@ import { createAuthMiddleware } from '@bsv/auth-express-middleware'
 import { PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk'
 import express from 'express'
 import { describe, expect, it, vi } from 'vitest'
-import { clearReaderSession, readerAccessSession, readerCheckout, ReaderPaymentDeclinedError, readerWallet, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, retryReaderPayment } from './readerCheckout'
 import { checkReaderNetwork, readerWalletIsSwitchingProfiles } from './readerNetwork'
 import { matchingReaderPayment, readerPaymentHeader } from './readerPaymentJournal'
 
@@ -14,6 +14,17 @@ const requestedPayment = {
 }
 
 describe('Reader checkout', () => {
+  it('gives a declined read clear recovery even when the bridge loses the error code', async () => {
+    const readError: unknown = runInNewContext("new Error('The user has denied the request for permission.')")
+    expect(readerAccessWasDeclined(readError)).toBe(true)
+    expect(readerAccessWasDeclined({ code: 'ERR_PERMISSION_DENIED' })).toBe(true)
+    expect(readerAccessWasDeclined(new Error('The wallet timed out.'))).toBe(false)
+    const cancel = vi.fn()
+    const approve = readerCheckout(25, 2, new AbortController().signal, vi.fn(), cancel)
+    await expect(approve(vi.fn().mockRejectedValue(readError))(requestedPayment)).rejects.toBe(readError)
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
   it('recognizes a temporary profile transition without classifying unrelated wallet failures', () => {
     expect(readerWalletIsSwitchingProfiles(new Error('Wallet profile is changing. Wait for it to finish before trying again.'))).toBe(true)
     expect(readerWalletIsSwitchingProfiles(new Error('Wallet profile changed before this call started.'))).toBe(true)

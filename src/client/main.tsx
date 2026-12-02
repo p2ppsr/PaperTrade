@@ -35,7 +35,7 @@ import {
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, type ReaderChain } from './readerNetwork'
-import { clearReaderSession, readerAccessSession, readerCheckout, ReaderPaymentDeclinedError, readerWallet, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, retryReaderPayment } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
 import {
   clearReaderPayment, matchingReaderPayment, readerPaymentDerivation, readerPaymentHeader, readReaderPayment,
@@ -1779,12 +1779,12 @@ function Reader (): JSX.Element {
       const nextMessage = profileSwitch
         ? 'Your wallet is getting ready. Checking access is free.'
         : friendlyErrorMessage(err, 'Unable to load page')
-      const declined = err instanceof Error && 'code' in err && err.code === 'ERR_PERMISSION_DENIED'
+      const declined = !buying && readerAccessWasDeclined(err)
       const helpInline = currentPage > 1 && !buying && (declined || isWalletHelpMessage(nextMessage))
       setReadOnlyWalletHelp(helpInline)
       if (helpInline) {
         setMessage(declined
-          ? 'Your wallet declined the access check. Checking again is free.'
+          ? 'Reading access was declined. You can check again for free.'
           : 'We couldn’t check access. Try again when your wallet is ready. Checking is free.')
       } else {
         setMessage(profileSwitch || !pending ? nextMessage : 'We couldn’t confirm access yet.')
@@ -1830,7 +1830,7 @@ function Reader (): JSX.Element {
   }, [currentPage, stopSpeech])
 
   const showAccessCheck = currentPage > 1 && imageUrl == null
-  const readerStatus = paymentApproved ? 'Payment approved. Finish any free checks in your wallet.' : message
+  const readerStatus = paymentApproved ? 'Payment approved. Checking page access…' : message
   const showStatus = readerStatus !== '' && (paymentApproved || !isWalletHelpMessage(readerStatus))
 
   return (
@@ -1855,7 +1855,7 @@ function Reader (): JSX.Element {
         <div className='reader-access'>
           {showStatus && <p role='status'>{readerStatus}</p>}
           {quotedPrice != null && (
-            <p>Page price {quotedPrice.sats.toLocaleString()} {quotedPrice.chain === 'main' ? 'sats' : 'test sats'}. Review the total and any fees in your wallet. Free checks may follow payment.</p>
+            <p>Page price {quotedPrice.sats.toLocaleString()} {quotedPrice.chain === 'main' ? 'sats' : 'test sats'}. Review the total in your wallet before paying.</p>
           )}
           <div className='reader-controls'>
             <button
