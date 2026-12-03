@@ -75,6 +75,12 @@ export function matchingReaderPayment (saved: SavedReaderPayment | undefined, sc
   return saved.header
 }
 
+export function matchingReaderIntent (saved: SavedReaderPayment | undefined, scope: ReaderPaymentScope): string | undefined {
+  if (saved?.scope?.chain !== scope.chain || saved.scope.origin !== scope.origin || saved.scope.peer !== scope.peer ||
+      typeof saved.id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(saved.id)) return undefined
+  return saved.id
+}
+
 export function readerPaymentDerivation (recipient: CreateActionOutput, peer: string): { derivationPrefix: string, derivationSuffix: string } | undefined {
   try {
     const instruction = JSON.parse(recipient.customInstructions ?? '') as Record<string, unknown>

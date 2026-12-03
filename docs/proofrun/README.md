@@ -41,10 +41,15 @@ balance, merchant payment and entitlement records for each case.
    payment. Reopen and use **Check access**. Verify one entitlement and the
    same debit with no second delivery. Switch wallet profiles and verify
    the other profile cannot retry or read the original purchase.
-4. Separately interrupt before any signed result reaches the browser. A
-   pending attempt without a saved payment must remain pending. Confirm
-   that the user can tell the result is unknown and cannot buy the same page
-   again until the original is resolved.
+4. Interrupt after the wallet commits and before any signed result reaches
+   the browser. Reopen with the same wallet profile. **Check access** is free.
+   **Retry original delivery** must find the original outpoint and unlock the
+   page without another approval. Verify one wallet debit, one merchant
+   payment and one access record, tied to that outpoint.
+5. Interrupt before the wallet can sign. When neither the browser nor the
+   wallet can prove a payment, the page must stay locked and explain how to
+   check the original attempt. Verify zero completed debits, payments and
+   entitlements, including after reopening.
 
 Check the rendered controls on both mobile browsers and the desktop wallet.
 Record the stage, observed control, effect and device fidelity. Keep payment

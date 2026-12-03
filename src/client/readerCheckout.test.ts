@@ -1,12 +1,13 @@
 import { once } from 'node:events'
 import { runInNewContext } from 'node:vm'
 import { createAuthMiddleware } from '@bsv/auth-express-middleware'
-import { PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk'
+import { MerklePath, P2PKH, PrivateKey, ProtoWallet, PublicKey, Transaction, Utils, createNonce, type WalletInterface } from '@bsv/sdk'
 import express from 'express'
 import { describe, expect, it, vi } from 'vitest'
-import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, findOriginalReaderPayment, readerAccessSession, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { checkReaderNetwork, readerWalletIsSwitchingProfiles } from './readerNetwork'
 import { matchingReaderPayment, readerPaymentHeader } from './readerPaymentJournal'
+import { loadMinedTerraPayment, recoverOriginalReaderPayment } from '../server/originalReaderPayment'
 
 const requestedPayment = {
   description: 'Unlock the page',
@@ -181,6 +182,104 @@ describe('Reader checkout', () => {
       await expect(reopened.json()).resolves.toEqual({ access: 'owned' })
       expect(received).toHaveBeenCalledExactlyOnceWith(original)
       expect(wallet.createAction).not.toHaveBeenCalled()
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => error == null ? resolve() : reject(error))
+      })
+    }
+  })
+
+  it('recovers the original amount and outpoint when the wallet commits but returns no signed bytes', async () => {
+    const merchant = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+    const wallet = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+    const { publicKey: peerIdentity } = await merchant.getPublicKey({ identityKey: true })
+    const { publicKey: profile } = await wallet.getPublicKey({ identityKey: true })
+    const prefix = await createNonce(merchant)
+    const suffix = Utils.toBase64(Array.from({ length: 48 }, () => 14))
+    const { publicKey } = await merchant.getPublicKey({
+      protocolID: [2, '3241645161d8'],
+      keyID: `${prefix} ${suffix}`,
+      counterparty: profile,
+      forSelf: true
+    })
+    const tx = new Transaction(1, [], [{ satoshis: 25, lockingScript: new P2PKH().lock(PublicKey.fromString(publicKey).toAddress()) }])
+    const txid = tx.id('hex')
+    const path = new MerklePath(100, [[{ offset: 0, hash: txid, txid: true }, { offset: 1, duplicate: true }]])
+    const tracker = {
+      currentHeight: async () => 100,
+      isValidRootForHeight: async (root: string, height: number) => root === path.computeRoot(txid) && height === 100
+    }
+    const archive = { txStatus: 'MINED', rawTx: tx.toHex(), merklePath: path.toHex() }
+    const request = vi.fn(async () => Response.json(archive))
+    const beef = await loadMinedTerraPayment(txid, tracker, request)
+    await expect(loadMinedTerraPayment('1'.repeat(64), tracker, request)).rejects.toThrow('could not be verified')
+    await expect(loadMinedTerraPayment(txid, tracker,
+      async () => Response.json({ ...archive, txStatus: 'SEEN_ON_NETWORK' }))).rejects.toThrow('awaiting a verified proof')
+    const intent = '1b541c4a-daca-4495-bc7f-5168da8f2c2d'
+    const label = `papertrade purchase ${intent}`
+    const saved = {
+      txid,
+      isOutgoing: true,
+      status: 'completed',
+      labels: [label, `brc105 ${Utils.toHex(Utils.toArray(prefix, 'base64'))} ${Utils.toHex(Utils.toArray(suffix, 'base64'))}`]
+    }
+    const getBeef = vi.fn(async (id: string) => {
+      expect(id).toBe(txid)
+      return beef
+    })
+    const restore = async (): Promise<string | undefined> => await recoverOriginalReaderPayment(merchant, getBeef, profile, 25,
+      { txid, derivationPrefix: prefix, derivationSuffix: suffix })
+    const listActions = vi.fn()
+    const create = vi.fn(async () => {
+      listActions.mockResolvedValue({ totalActions: 1, actions: [saved] })
+      throw new Error('Native bridge closed after wallet commit')
+    })
+    wallet.listActions = listActions
+    wallet.createAction = create
+    const writePayment = vi.fn()
+    const approve = readerCheckout(25, 3, new AbortController().signal, () => intent, vi.fn(), vi.fn(), writePayment)
+    await expect(approve(create)(requestedPayment)).rejects.toThrow('Native bridge closed')
+    expect(writePayment).not.toHaveBeenCalled()
+    expect(await findOriginalReaderPayment(wallet, 'another-attempt', 'localhost')).toBeUndefined()
+    const input = { txid, derivationPrefix: prefix, derivationSuffix: suffix }
+    expect(await recoverOriginalReaderPayment(merchant, getBeef, profile, 25, { ...input, derivationPrefix: suffix })).toBeUndefined()
+    expect(getBeef).not.toHaveBeenCalled()
+    expect(await recoverOriginalReaderPayment(merchant, getBeef, peerIdentity, 25, input)).toBeUndefined()
+    expect(await recoverOriginalReaderPayment(merchant, getBeef, profile, 26, input)).toBeUndefined()
+    const app = express()
+    let received: string | undefined
+    app.use(express.json(), createAuthMiddleware({ wallet: merchant }))
+    app.post('/page/original-payment', (req, res, next) => {
+      expect(req.body).toEqual(input)
+      void restore().then(transaction => res.json({ transaction })).catch(next)
+    })
+    app.get('/page', (req, res) => {
+      if (req.query.purchase === 'check') {
+        expect(req.get('x-bsv-payment')).toBeUndefined()
+        res.status(received == null ? 409 : 200).json(received == null ? { code: 'PAGE_LOCKED' } : {})
+        return
+      }
+      expect(received).toBeUndefined()
+      received = req.get('x-bsv-payment')
+      res.status(200).json({})
+    })
+    const server = app.listen(0, '127.0.0.1')
+    try {
+      await once(server, 'listening')
+      const address = server.address()
+      if (address == null || typeof address === 'string') throw new Error('Expected a bound HTTP port.')
+      const origin = `http://127.0.0.1:${address.port}`
+      const scope = { chain: 'ttn' as const, profile, origin, peerIdentity, originator: 'localhost' }
+      const url = origin + '/page'
+      const signal = new AbortController().signal
+      const header = await restoreReaderPaymentHeader(url, wallet, scope, intent, signal)
+      expect(JSON.parse(header)).toEqual({ derivationPrefix: prefix, derivationSuffix: suffix, transaction: await restore() })
+      expect((await retryReaderPayment(url, wallet, scope, header, signal)).status).toBe(200)
+      expect((await retryReaderPayment(url, wallet, scope, header, signal)).status).toBe(200)
+      expect(received).toBe(header)
+      expect(listActions).toHaveBeenLastCalledWith(expect.objectContaining({ seekPermission: false, labels: [label] }), 'localhost')
+      expect(create).toHaveBeenCalledOnce()
     } finally {
       server.closeAllConnections()
       await new Promise<void>((resolve, reject) => {

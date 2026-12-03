@@ -22,6 +22,7 @@ import { claimReaderAccessChallenge, createProtocolState } from './protocolState
 import { createReaderAccess } from './readerAccess.js'
 import { READER_ACCESS_HEADER, READER_ACCESS_VERSION } from '../shared/readerAccess.js'
 import { setPageResponseCachePolicy } from './pageResponseCache.js'
+import { loadMinedTerraPayment, recoverOriginalReaderPayment } from './originalReaderPayment.js'
 import { deleteStoredDirectory, readStoredFile, storeBuffer, storedFileExists } from './objectStorage.js'
 
 const protocolState = createProtocolState(db)
@@ -1317,6 +1318,48 @@ async function createApp (): Promise<express.Express> {
       res.type('image/jpeg').sendFile(await starterCoverPath(starter))
     } catch (err) {
       next(err)
+    }
+  })
+
+  let originalPaymentLookups = 0
+  api.post('/publications/:id/pages/:pageNumber/original-payment', requireAuth, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store')
+    const reader = identityKeyOf(req)
+    if (reader == null) {
+      res.sendStatus(401)
+      return
+    }
+    if (originalPaymentLookups >= 8) {
+      res.sendStatus(429)
+      return
+    }
+    originalPaymentLookups++
+    try {
+      const publication = await db('publications').where({ id: req.params.id, status: 'published' }).first()
+      const page = Number(req.params.pageNumber)
+      if (publication == null || page < 2 || !isPublishedPageNumber(page, Number(publication.page_count))) {
+        res.sendStatus(404)
+        return
+      }
+      const price = await calculatePagePrice(req)
+      const wallet = walletBootstrap.wallet
+      const services = wallet.getServices()
+      const transaction = await recoverOriginalReaderPayment(wallet, async txid => {
+        if (walletBootstrap.network.chain === 'ttn') {
+          return await loadMinedTerraPayment(txid, await services.getChainTracker())
+        }
+        return services.getBeefForTxid(txid)
+      }, reader, price, req.body)
+      if (transaction == null) {
+        res.sendStatus(404)
+        return
+      }
+      res.json({ transaction })
+    } catch {
+      // Never log the original payment record or the caller's nonce.
+      res.sendStatus(503)
+    } finally {
+      originalPaymentLookups--
     }
   })
 

@@ -1,5 +1,6 @@
-import { AuthFetch, type CreateActionOutput, type WalletInterface } from '@bsv/sdk'
+import { AuthFetch, Transaction, Utils, type CreateActionOutput, type WalletInterface } from '@bsv/sdk'
 import type { ReaderChain } from './readerNetwork'
+import { isOriginalReaderPayment, type OriginalReaderPayment } from '../shared/originalReaderPayment'
 
 type CreateAction = WalletInterface['createAction']
 
@@ -77,6 +78,68 @@ export function readerWallet (
       return typeof value === 'function' ? value.bind(target) : value
     }
   })
+}
+
+export async function findOriginalReaderPayment (
+  wallet: Pick<WalletInterface, 'listActions'>,
+  intent: string,
+  originator: string
+): Promise<OriginalReaderPayment | undefined> {
+  const label = `papertrade purchase ${intent}`
+  const history = await wallet.listActions({
+    labels: [label], labelQueryMode: 'all', includeLabels: true, limit: 2, seekPermission: false
+  }, originator)
+  const [action] = history.actions
+  if (history.totalActions !== 1 || history.actions.length !== 1 || !action.isOutgoing ||
+      !['completed', 'unproven', 'sending'].includes(action.status) || action.labels?.includes(label) !== true) return undefined
+  const brc105 = action.labels.filter(label => label.startsWith('brc105 '))
+  if (brc105.length !== 1) return undefined
+  const [, prefix, suffix] = /^brc105 ([a-f0-9]{96}) ([a-f0-9]{96})$/.exec(brc105[0]) ?? []
+  if (prefix == null || suffix == null) return undefined
+  const original = {
+    txid: action.txid,
+    derivationPrefix: Utils.toBase64(Utils.toArray(prefix, 'hex')),
+    derivationSuffix: Utils.toBase64(Utils.toArray(suffix, 'hex'))
+  }
+  return isOriginalReaderPayment(original) ? original : undefined
+}
+
+export async function restoreReaderPaymentHeader (
+  url: string,
+  wallet: WalletInterface,
+  scope: ReaderScope & { peerIdentity: string },
+  intent: string,
+  signal: AbortSignal
+): Promise<string> {
+  const original = await findOriginalReaderPayment(wallet, intent, scope.originator)
+  if (original == null) throw new Error('The wallet couldn’t verify the original payment yet.')
+  signal.throwIfAborted()
+  const endpoint = new URL(url)
+  if (endpoint.origin !== scope.origin) throw new Error('PaperTrade could not verify this connection.')
+  endpoint.pathname += '/original-payment'
+  endpoint.search = ''
+  const scopedFetch: typeof fetch = async (input, init) => {
+    const address = input instanceof Request ? input.url : input
+    if (new URL(address).origin !== scope.origin) throw new Error('PaperTrade could not verify this connection.')
+    signal.throwIfAborted()
+    return await fetch(input, { ...init, signal, redirect: 'error' })
+  }
+  const client = new AuthFetch(readerWallet(wallet, undefined, scope.profile), undefined, undefined, scope.originator, {}, scopedFetch)
+  const result = await client.fetch(endpoint.href, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(original)
+  })
+  if (!result.ok || result.headers.get('x-bsv-auth-identity-key')?.toLowerCase() !== scope.peerIdentity) {
+    throw new Error('PaperTrade couldn’t verify the original payment yet.')
+  }
+  const { transaction } = await result.json()
+  if (typeof transaction !== 'string' || transaction.length === 0 || transaction.length > 6 * 1024 * 1024 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(transaction)) throw new Error('The original payment could not be read.')
+  if (Transaction.fromAtomicBEEF(Utils.toArray(transaction, 'base64')).id('hex') !== original.txid) {
+    throw new Error('The original payment could not be verified.')
+  }
+  return JSON.stringify({ derivationPrefix: original.derivationPrefix, derivationSuffix: original.derivationSuffix, transaction })
 }
 
 export function readerCheckout (

@@ -35,10 +35,10 @@ import {
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, type ReaderChain } from './readerNetwork'
-import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
 import {
-  clearReaderPayment, matchingReaderPayment, readerPaymentDerivation, readerPaymentHeader, readReaderPayment,
+  clearReaderPayment, matchingReaderIntent, matchingReaderPayment, readerPaymentDerivation, readerPaymentHeader, readReaderPayment,
   reserveReaderPayment, saveReaderPayment, type ReaderPaymentScope, type SavedReaderPayment
 } from './readerPaymentJournal'
 import { READER_ACCESS_VERSION } from '../shared/readerAccess'
@@ -612,7 +612,7 @@ async function pageFetch (
   publication: string,
   pageNumber: number,
   signal: AbortSignal,
-  bindProfile: (identity: string, scope?: ReaderPaymentScope) => Promise<string | undefined>,
+  bindProfile: (identity: string, scope?: ReaderPaymentScope) => Promise<SavedReaderPayment | undefined>,
   request: { authorize?: ReturnType<typeof readerCheckout>, recheckIdentity?: boolean, standardWallet?: boolean, retryOriginal?: boolean }
 ): Promise<{ response: Response, chain?: ReaderChain }> {
   const pageUrl = withFormatJson(url)
@@ -640,12 +640,20 @@ async function pageFetch (
   const original = await bindProfile(identity, paymentScope)
   signal.throwIfAborted()
   if (retryOriginal === true) {
-    if (original == null || paymentScope == null) {
+    if (paymentScope == null) {
       throw new Error('No original payment is ready to retry. Check access with the original wallet.')
     }
-    const response = await retryReaderPayment(absoluteRequestUrl(pageUrl), currentWallet, {
+    const url = absoluteRequestUrl(pageUrl)
+    const scope = {
       chain, profile: identity, origin, peerIdentity: paymentScope.peer, originator: WALLET_ORIGINATOR
-    }, original, signal)
+    }
+    let header = matchingReaderPayment(original, paymentScope)
+    if (header == null) {
+      const intent = matchingReaderIntent(original, paymentScope)
+      if (intent == null) throw new Error('No original payment is ready to retry. Check access with the original wallet.')
+      header = await restoreReaderPaymentHeader(url, currentWallet, scope, intent, signal)
+    }
+    const response = await retryReaderPayment(url, currentWallet, scope, header, signal)
     return { chain, response }
   }
   if (readerScope != null) {
@@ -1649,12 +1657,14 @@ function Reader (): JSX.Element {
     let pendingKey: string | undefined
     let paymentScope: ReaderPaymentScope | undefined
     let savedPayment: SavedReaderPayment | undefined
-    const bindProfile = async (identity: string, scope?: ReaderPaymentScope): Promise<string | undefined> => {
+    const bindProfile = async (identity: string, scope?: ReaderPaymentScope): Promise<SavedReaderPayment | undefined> => {
       pendingKey = pendingPrefix + Utils.toHex(Hash.sha256(Utils.toArray(identity, 'hex')))
       paymentScope = scope
       savedPayment = await readReaderPayment(pendingKey).catch(() => undefined)
-      return scope == null ? undefined : matchingReaderPayment(savedPayment, scope)
+      return savedPayment
     }
+    const canRecoverOriginal = (): boolean => paymentScope != null &&
+      (matchingReaderPayment(savedPayment, paymentScope) != null || matchingReaderIntent(savedPayment, paymentScope) != null)
     const paymentPending = (): boolean => {
       if (savedPayment != null) return true
       try {
@@ -1754,7 +1764,7 @@ function Reader (): JSX.Element {
           const pending = paymentPending()
           const price: unknown = locked.priceSats
           setPaymentUnconfirmed(pending)
-          setCanRetryPayment(paymentScope != null && matchingReaderPayment(savedPayment, paymentScope) != null)
+          setCanRetryPayment(canRecoverOriginal())
           setMessage(pending ? 'We couldn’t confirm access yet.' : 'This page is locked.')
           if (!pending && chain != null && typeof price === 'number' && Number.isSafeInteger(price) && price > 0) setQuotedPrice({ sats: price, chain })
           return
@@ -1774,7 +1784,7 @@ function Reader (): JSX.Element {
       }
       const pending = currentPage > 1 && paymentPending()
       setPaymentUnconfirmed(pending)
-      setCanRetryPayment(paymentScope != null && matchingReaderPayment(savedPayment, paymentScope) != null)
+      setCanRetryPayment(canRecoverOriginal())
       const profileSwitch = currentPage > 1 && !buying && readerWalletIsSwitchingProfiles(err)
       const nextMessage = profileSwitch
         ? 'Your wallet is getting ready. Checking access is free.'
