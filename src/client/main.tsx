@@ -1,8 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { AuthFetch, Hash, Utils, WalletClient } from '@bsv/sdk'
-import { IdentityCard } from '@bsv/identity-react'
 import { Activity, BookOpen, Check, ExternalLink, FileText, Github, HelpCircle, Home, Image, Info, Library, MessageCircle, Monitor, Palette, Pause, Play, RefreshCw, Search, Settings, Share2, SlidersHorizontal, Smartphone, Square, Upload, User, Volume2, X } from 'lucide-react'
 import './styles.css'
 import {
@@ -42,6 +41,11 @@ import {
   reserveReaderPayment, saveReaderPayment, type ReaderPaymentScope, type SavedReaderPayment
 } from './readerPaymentJournal'
 import { READER_ACCESS_VERSION } from '../shared/readerAccess'
+
+const IdentityCard = lazy(async () => {
+  const library = await import('@bsv/identity-react')
+  return { default: library.IdentityCard }
+})
 
 type WalletSubstrate = 'auto' | 'json-api' | 'secure-json-api' | 'react-native' | 'Cicada' | 'XDM' | 'window.CWI'
 
@@ -1055,7 +1059,9 @@ function IdentityPill ({ identityKey, label }: { identityKey?: string | null, la
   if (!renderCard) return <span className='identity-fallback'>{label ?? shortKey(identityKey)}</span>
   return (
     <div className='identity-card-wrap' title={label ?? shortKey(identityKey)}>
-      <IdentityCard identityKey={identityKey} />
+      <Suspense fallback={<span className='identity-fallback'>{label ?? shortKey(identityKey)}</span>}>
+        <IdentityCard identityKey={identityKey} />
+      </Suspense>
     </div>
   )
 }
