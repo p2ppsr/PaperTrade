@@ -12,23 +12,31 @@ describe('PaperTrade web manifest', () => {
     expect(manifest.metanet.schemaVersion).toBe(1)
     expect(manifest.metanet.serverIdentityKey).toBe(SERVER_KEY)
     expect(manifest.metanet.groupPermissions.protocolPermissions.length).toBeGreaterThan(0)
-    expect(manifest.metanet.groupPermissions.protocolPermissions).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ protocolID: [2, 'server hmac'], counterparty: 'self' }),
-        expect.objectContaining({ protocolID: [1, 'identity key retrieval'] }),
-        expect.objectContaining({ protocolID: [2, 'auth message signature'], counterparty: SERVER_KEY })
-      ])
-    )
+    expect(manifest.metanet.groupPermissions.protocolPermissions).toEqual([
+      expect.objectContaining({ protocolID: [2, 'server hmac'], counterparty: 'self' }),
+      expect.objectContaining({ protocolID: [1, 'identity key retrieval'] }),
+      expect.objectContaining({ protocolID: [2, 'papertrade reader access'], counterparty: SERVER_KEY }),
+      expect.objectContaining({ protocolID: [2, 'auth message signature'], counterparty: SERVER_KEY }),
+      expect.objectContaining({ protocolID: [2, '3241645161d8'], counterparty: SERVER_KEY })
+    ])
+    expect(manifest.metanet.groupPermissions.spendingAuthorization).toBeUndefined()
+    expect(manifest.metanet.groupPermissions.basketAccess).toEqual([])
     expect(manifest.metanet.groupPermissions.certificateAccess).toEqual([])
     expect(manifest.metanet.groupPermissions.certificateFieldAccess).toBeUndefined()
-    expect(manifest.metanet.counterpartyPermissions.protocols).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ protocolName: '3241645161d8' }),
-        expect.objectContaining({ protocolName: 'wallet payment' })
-      ])
-    )
+    expect(manifest.metanet.counterpartyPermissions).toBeUndefined()
     expect(manifest.babbage.groupPermissions).toEqual(manifest.metanet.groupPermissions)
     expect(manifest.babbage.counterpartyPermissions).toEqual(manifest.metanet.counterpartyPermissions)
+  })
+
+  it('keeps the static and pre-configuration defaults free of payments and unpinned peers', () => {
+    const dynamic = appManifest() as any
+    const invalid = appManifest('anyone') as any
+    expect(invalid.metanet).toEqual(dynamic.metanet)
+    expect(dynamic.metanet.serverIdentityKey).toBeUndefined()
+    expect(dynamic.metanet.groupPermissions.protocolPermissions).toEqual([
+      expect.objectContaining({ protocolID: [2, 'server hmac'], counterparty: 'self' }),
+      expect.objectContaining({ protocolID: [1, 'identity key retrieval'] })
+    ])
   })
 
   it('keeps compatibility aliases equivalent to /manifest.json', () => {

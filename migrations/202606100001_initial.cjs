@@ -98,7 +98,7 @@ exports.up = async function up (knex) {
     table.timestamp('expires_at').notNullable()
     table.string('payment_id', 36)
     table.timestamps(true, true)
-    table.unique(['publication_id', 'page_number', 'reader_identity_key'])
+    table.unique(['publication_id', 'page_number', 'reader_identity_key'], 'page_entitlements_reader_page_unique')
     table.index(['reader_identity_key', 'expires_at'])
   })
 

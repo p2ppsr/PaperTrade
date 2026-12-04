@@ -37,11 +37,11 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1130.0",
-    "@bsv/auth-express-middleware": "2.2.8",
-    "@bsv/identity-react": "^1.1.14",
-    "@bsv/payment-express-middleware": "2.1.8",
-    "@bsv/sdk": "2.8.5",
-    "@bsv/wallet-toolbox": "2.14.0",
+    "@bsv/auth-express-middleware": "2.4.0",
+    "@bsv/identity-react": "4.0.0",
+    "@bsv/payment-express-middleware": "2.2.0",
+    "@bsv/sdk": "4.2.1",
+    "@bsv/wallet-toolbox": "2.18.2",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^5.18.0",
@@ -79,7 +79,7 @@
     "node": ">=22.0.0"
   },
   "overrides": {
-    "qs": "6.16.0",
+    "qs": "6.16.2",
     "@types/jest": "30.0.0"
   },
   "ts-standard": {

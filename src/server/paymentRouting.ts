@@ -4,6 +4,10 @@ export function requiresPagePayment (pageNumber: unknown): boolean {
   return Number(pageNumber) > 1
 }
 
+export function isPublishedPageNumber (pageNumber: number, pageCount: number): boolean {
+  return Number.isInteger(pageNumber) && pageNumber >= 1 && pageNumber <= pageCount
+}
+
 /**
  * Page one is intentionally public and free. Do not invoke strict payment
  * middleware for it because unauthenticated auth state has no wallet identity.

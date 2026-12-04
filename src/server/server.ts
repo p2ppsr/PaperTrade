@@ -16,10 +16,13 @@ import { asPositiveInteger, splitCommission } from './money.js'
 import { createServerWallet, replacePersistedServerKey } from './wallet.js'
 import { ensurePageText, getPublicationDir, processPublicationFile } from './content.js'
 import { STARTER_AUTHOR_NAME, STARTER_WORKS, starterCoverPath, starterWorkById, type StarterWork, writeStarterPdf } from './starterWorks.js'
-import { appManifest, metaForPath, renderHtmlShell, robotsTxt, sitemapXml, walletManifest, type PublicPublicationMeta } from './web.js'
-import { paymentForPaidPagesOnly } from './paymentRouting.js'
-import { createProtocolState } from './protocolState.js'
+import { appManifest, hostingOrigin, metaForPath, renderHtmlShell, robotsTxt, sitemapXml, walletManifest, type PublicPublicationMeta } from './web.js'
+import { isPublishedPageNumber, paymentForPaidPagesOnly } from './paymentRouting.js'
+import { claimReaderAccessChallenge, createProtocolState } from './protocolState.js'
+import { createReaderAccess } from './readerAccess.js'
+import { READER_ACCESS_HEADER, READER_ACCESS_VERSION } from '../shared/readerAccess.js'
 import { setPageResponseCachePolicy } from './pageResponseCache.js'
+import { loadMinedTerraPayment, recoverOriginalReaderPayment } from './originalReaderPayment.js'
 import { deleteStoredDirectory, readStoredFile, storeBuffer, storedFileExists } from './objectStorage.js'
 
 const protocolState = createProtocolState(db)
@@ -46,6 +49,7 @@ const USERCOM_SOURCE = 'papertrade'
 
 interface AuthenticatedRequest extends Request {
   auth?: { identityKey: string }
+  readerAccessIdentityKey?: string
   payment?: { satoshisPaid: number, accepted?: boolean, tx?: string }
   requestId?: string
 }
@@ -115,6 +119,10 @@ interface ClientTelemetryEvent {
 function identityKeyOf (req: Request): string | undefined {
   const identityKey = (req as AuthenticatedRequest).auth?.identityKey
   return identityKey === 'unknown' ? undefined : identityKey
+}
+
+function paidReaderIdentity (req: Request): string | undefined {
+  return identityKeyOf(req) ?? (req as AuthenticatedRequest).readerAccessIdentityKey
 }
 
 function textField (value: unknown, maxLength: number): string | null {
@@ -505,7 +513,7 @@ async function calculatePagePrice (req: Request): Promise<number> {
     .where({ id: req.params.id, status: 'published' })
     .first()
   if (publication == null) return 0
-  const readerIdentityKey = identityKeyOf(req)
+  const readerIdentityKey = paidReaderIdentity(req)
   if (await hasReadablePageAccess(publication.id, pageNumber, readerIdentityKey)) return 0
   const settings = await getSettings()
   return Number(settings.price_per_page_sats)
@@ -518,7 +526,7 @@ async function requireReaderForPaidPage (req: Request, res: Response, next: Next
       next()
       return
     }
-    const readerIdentityKey = identityKeyOf(req)
+    const readerIdentityKey = paidReaderIdentity(req)
     if (readerIdentityKey == null) {
       res.status(401).json({ status: 'error', message: 'Authenticate with a BRC100 wallet to read paid pages' })
       return
@@ -537,14 +545,14 @@ async function sendPublicationPageImage (
   pageTokenSecret?: string,
   access: PageAccessTokenPayload['access'] = 'reader'
 ): Promise<void> {
-  if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > Number(publication.page_count)) {
+  if (!isPublishedPageNumber(pageNumber, Number(publication.page_count))) {
     res.status(404).json({ status: 'error', message: 'Page not found' })
     return
   }
 
-  const readerIdentityKey = identityKeyOf(req)
+  const readerIdentityKey = access === 'reader' ? paidReaderIdentity(req) : identityKeyOf(req)
   const satsPaid = Number((req as AuthenticatedRequest).payment?.satoshisPaid ?? 0)
-  if (pageNumber > 1 && readerIdentityKey != null && satsPaid > 0) {
+  if (pageNumber > 1 && readerIdentityKey != null && readerIdentityKey === identityKeyOf(req) && satsPaid > 0) {
     const settings = await getSettings()
     const { commissionSats, authorSats } = splitCommission(satsPaid, Number(settings.commission_bps))
     const paymentId = randomUUID()
@@ -935,6 +943,15 @@ async function createApp (): Promise<express.Express> {
   await fs.mkdir(DATA_DIR, { recursive: true })
   await db.migrate.latest()
   const walletBootstrap = await createServerWallet()
+  const readerOrigin = hostingOrigin()
+  const readerAccess = createReaderAccess({
+    secret: walletBootstrap.privateKeyHex,
+    origin: readerOrigin,
+    chain: walletBootstrap.network.chain,
+    merchant: walletBootstrap.publicKey,
+    wallet: walletBootstrap.wallet,
+    consumeNonce: async (nonce, expiresAt) => await claimReaderAccessChallenge(db, nonce, expiresAt)
+  })
 
   async function getServerWalletBalance (): Promise<number> {
     const wallet = walletBootstrap.wallet
@@ -1096,7 +1113,10 @@ async function createApp (): Promise<express.Express> {
         ok: true,
         service: 'papertrade',
         setupComplete: Boolean(settings.setup_complete),
-        serverPublicKey: walletBootstrap.publicKey
+        serverPublicKey: walletBootstrap.publicKey,
+        walletChain: walletBootstrap.network.chain,
+        readerAccessVersion: READER_ACCESS_VERSION,
+        readerOrigin
       })
     } catch {
       res.status(503).json({ ok: false, service: 'papertrade' })
@@ -1126,6 +1146,38 @@ async function createApp (): Promise<express.Express> {
 
   const api = express.Router()
 
+  const requireReaderOrigin = (req: Request, res: Response, next: NextFunction): void => {
+    res.setHeader('Cache-Control', 'private, no-store')
+    const fetchSite = req.get('sec-fetch-site')
+    if (req.get('origin') !== readerOrigin || (fetchSite != null && fetchSite !== 'same-origin')) {
+      res.status(403).json({ code: 'READER_ORIGIN_MISMATCH' })
+      return
+    }
+    next()
+  }
+
+  api.post('/reader/challenge', requireReaderOrigin, (req, res) => {
+    const challenge = readerAccess.challenge(req.body?.profile, req.body?.publication)
+    if (challenge == null) {
+      res.status(400).json({ code: 'READER_CHALLENGE_INVALID' })
+      return
+    }
+    res.json({ challenge })
+  })
+
+  api.post('/reader/session', requireReaderOrigin, async (req, res, next) => {
+    try {
+      const credential = await readerAccess.authenticate(req.body?.challenge, req.body?.signature)
+      if (credential == null) {
+        res.status(403).json({ code: 'READER_PROOF_INVALID' })
+        return
+      }
+      res.json({ credential })
+    } catch (error) {
+      next(error)
+    }
+  })
+
   api.post('/telemetry', async (req, res, next) => {
     try {
       const events = Array.isArray(req.body?.events) ? req.body.events : [req.body]
@@ -1152,6 +1204,7 @@ async function createApp (): Promise<express.Express> {
       commissionBps: Number(settings.commission_bps),
       displayUnit: settings.display_unit ?? 'sats',
       walletStorageUrl: settings.wallet_storage_url,
+      walletChain: walletBootstrap.network.chain,
       serverPublicKey: settings.server_public_key,
       serverKeyStatus: settings.server_key_status,
       appearance: appearanceFromSettings(settings),
@@ -1268,6 +1321,48 @@ async function createApp (): Promise<express.Express> {
     }
   })
 
+  let originalPaymentLookups = 0
+  api.post('/publications/:id/pages/:pageNumber/original-payment', requireAuth, async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store')
+    const reader = identityKeyOf(req)
+    if (reader == null) {
+      res.sendStatus(401)
+      return
+    }
+    if (originalPaymentLookups >= 8) {
+      res.sendStatus(429)
+      return
+    }
+    originalPaymentLookups++
+    try {
+      const publication = await db('publications').where({ id: req.params.id, status: 'published' }).first()
+      const page = Number(req.params.pageNumber)
+      if (publication == null || page < 2 || !isPublishedPageNumber(page, Number(publication.page_count))) {
+        res.sendStatus(404)
+        return
+      }
+      const price = await calculatePagePrice(req)
+      const wallet = walletBootstrap.wallet
+      const services = wallet.getServices()
+      const transaction = await recoverOriginalReaderPayment(wallet, async txid => {
+        if (walletBootstrap.network.chain === 'ttn') {
+          return await loadMinedTerraPayment(txid, await services.getChainTracker())
+        }
+        return services.getBeefForTxid(txid)
+      }, reader, price, req.body)
+      if (transaction == null) {
+        res.sendStatus(404)
+        return
+      }
+      res.json({ transaction })
+    } catch {
+      // Never log the original payment record or the caller's nonce.
+      res.sendStatus(503)
+    } finally {
+      originalPaymentLookups--
+    }
+  })
+
   api.get('/publications/:id/pages/:pageNumber/rendered', async (req, res, next) => {
     try {
       const token = typeof req.query.token === 'string' ? req.query.token : ''
@@ -1303,7 +1398,59 @@ async function createApp (): Promise<express.Express> {
     }
   })
 
-  api.get('/publications/:id/pages/:pageNumber', requireReaderForPaidPage, paidPagePaymentMiddleware, async (req, res, next) => {
+  const verifyReaderPage = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const pageNumber = Number(req.params.pageNumber)
+      const publication = await db('publications').where({ id: req.params.id, status: 'published' }).first()
+      if (publication == null || !isPublishedPageNumber(pageNumber, Number(publication.page_count))) {
+        res.status(404).json({ status: 'error', message: 'Page not found' })
+        return
+      }
+      const page = await db('publication_pages').where({ publication_id: publication.id, page_number: pageNumber }).first()
+      if (page == null || !(await storedFileExists(String(page.image_path)))) {
+        res.status(404).json({ status: 'error', message: 'Page not found' })
+        return
+      }
+      next()
+    } catch (err) {
+      next(err)
+    }
+  }
+
+  api.get('/publications/:id/pages/:pageNumber', (req, res, next) => {
+    const credential = req.get(READER_ACCESS_HEADER)
+    if (credential == null) {
+      next()
+      return
+    }
+    res.setHeader('Cache-Control', 'private, no-store')
+    const origin = req.get('origin')
+    const fetchSite = req.get('sec-fetch-site')
+    const profile = readerAccess.readProfile(credential, req.params.id)
+    if (req.query.purchase !== 'check' || (origin != null && origin !== readerOrigin) ||
+        (fetchSite != null && fetchSite !== 'same-origin') || profile == null) {
+      res.status(403).json({ code: 'READER_ACCESS_EXPIRED' })
+      return
+    }
+    ;(req as AuthenticatedRequest).readerAccessIdentityKey = profile
+    next()
+  }, requireReaderForPaidPage, verifyReaderPage, async (req, res, next) => {
+    try {
+      if (req.query.purchase !== 'check') {
+        paidPagePaymentMiddleware(req, res, next)
+        return
+      }
+      const priceSats = await calculatePagePrice(req)
+      if (priceSats > 0) {
+        res.setHeader('Cache-Control', 'private, no-store')
+        res.status(409).json({ status: 'error', code: 'PAGE_LOCKED', message: 'This page is still locked.', priceSats })
+        return
+      }
+      next()
+    } catch (err) {
+      next(err)
+    }
+  }, async (req, res, next) => {
     try {
       await sendPageImage(req, res, walletBootstrap.privateKeyHex)
     } catch (err) {
@@ -2089,7 +2236,10 @@ createApp()
     const pruneSessions = (): void => {
       if (pruning) return
       pruning = true
-      void protocolState.sessionManager.pruneExpiredSessions()
+      void Promise.all([
+        protocolState.sessionManager.pruneExpiredSessions(),
+        db('reader_access_challenges').where('expiresAt', '<', new Date()).del()
+      ])
         .catch(() => { console.warn('Expired authentication session cleanup failed') })
         .finally(() => { pruning = false })
     }
