@@ -116,6 +116,42 @@ describe('Reader checkout', () => {
     expect(createAction).not.toHaveBeenCalled()
   })
 
+  it('waits beyond the standard authentication deadline for a slow desktop approval without paying', async () => {
+    const wallet = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+    const merchant = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+    const createAction = vi.fn()
+    wallet.createAction = createAction
+    const app = express()
+    app.use(express.json(), createAuthMiddleware({ wallet: merchant }))
+    const setRealTimeout = globalThis.setTimeout
+    app.get('/page', (_req, res) => { setRealTimeout(() => { res.json({ access: 'owned' }) }, 150) })
+    const server = app.listen(0, '127.0.0.1')
+    // Compress only the SDK response deadlines. The authenticated transport and
+    // cryptographic checks still run against a real loopback merchant.
+    const shortenDeadline = vi.spyOn(globalThis, 'setTimeout').mockImplementation((run, ms, ...args) =>
+      setRealTimeout(run, ms === 30_000 ? 80 : ms === 120_000 ? 1000 : ms, ...args))
+    try {
+      await once(server, 'listening')
+      const address = server.address()
+      if (address == null || typeof address === 'string') throw new Error('Expected a bound HTTP port.')
+      const origin = `http://127.0.0.1:${address.port}`
+      const { publicKey: profile } = await wallet.getPublicKey({ identityKey: true })
+      const { publicKey: peerIdentity } = await merchant.getPublicKey({ identityKey: true })
+      const result = await readerAccessSession(wallet, { chain: 'ttn', profile, origin, peerIdentity, originator: 'localhost' })
+        .fetch(origin + '/page?purchase=check')
+      expect(result.headers.get('x-bsv-auth-identity-key')).toBe(peerIdentity)
+      await expect(result.json()).resolves.toEqual({ access: 'owned' })
+      expect(createAction).not.toHaveBeenCalled()
+    } finally {
+      shortenDeadline.mockRestore()
+      clearReaderSession()
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => error == null ? resolve() : reject(error))
+      })
+    }
+  })
+
   it('protects the original payment scope and retains the signed bytes through an interrupted checkout', async () => {
     const scope = { chain: 'ttn' as const, peer: 'merchant', origin: 'https://papertrade.example' }
     const recipient = {

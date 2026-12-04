@@ -3,6 +3,19 @@ import type { ReaderChain } from './readerNetwork'
 import { isOriginalReaderPayment, type OriginalReaderPayment } from '../shared/originalReaderPayment'
 
 type CreateAction = WalletInterface['createAction']
+// Reading on a desktop wallet can include several consecutive user approvals.
+// Keep the response deadline bounded without timing out an ordinary approval.
+const READER_RESPONSE_TIMEOUT_MS = 120_000
+
+export function readerAuthFetch (
+  wallet: WalletInterface,
+  scope: Pick<ReaderScope, 'profile' | 'originator'>,
+  authorize?: (create: CreateAction) => CreateAction,
+  fetchClient?: typeof fetch
+): AuthFetch {
+  return new AuthFetch(readerWallet(wallet, authorize, scope.profile), undefined, undefined, scope.originator,
+    { responseTimeoutMs: READER_RESPONSE_TIMEOUT_MS, requestTimeoutMs: READER_RESPONSE_TIMEOUT_MS }, fetchClient)
+}
 
 export class ReaderPaymentDeclinedError extends Error {
   constructor () {
@@ -48,7 +61,7 @@ export function readerAccessSession (wallet: WalletInterface, scope: ReaderScope
       current.scope.peerIdentity === scope.peerIdentity && current.scope.originator === scope.originator) {
     return current.fetcher
   }
-  const fetcher = new AuthFetch(readerWallet(wallet, undefined, scope.profile), undefined, undefined, scope.originator)
+  const fetcher = readerAuthFetch(wallet, scope)
   // Only an identified peer can reuse an earlier session within this document.
   readerSession = scope.peerIdentity == null ? undefined : { wallet, scope, fetcher }
   return fetcher
@@ -124,7 +137,7 @@ export async function restoreReaderPaymentHeader (
     signal.throwIfAborted()
     return await fetch(input, { ...init, signal, redirect: 'error' })
   }
-  const client = new AuthFetch(readerWallet(wallet, undefined, scope.profile), undefined, undefined, scope.originator, {}, scopedFetch)
+  const client = readerAuthFetch(wallet, scope, undefined, scopedFetch)
   const result = await client.fetch(endpoint.href, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -207,7 +220,7 @@ export async function retryReaderPayment (
     return await fetch(input, { ...init, signal, redirect: 'error' })
   }
   const reader = readerWallet(wallet, undefined, scope.profile)
-  const client = new AuthFetch(reader, undefined, undefined, scope.originator, {}, scopedFetch)
+  const client = readerAuthFetch(wallet, scope, undefined, scopedFetch)
   const checkUrl = new URL(url)
   checkUrl.searchParams.set('purchase', 'check')
   const current = await client.fetch(checkUrl.toString())

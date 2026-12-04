@@ -96,6 +96,7 @@ it('authenticates requests distributed across independent replicas and rejects a
   assert.equal(replay.status, 401)
   assert.equal((await replay.json() as { code: string }).code, 'ERR_AUTH_FAILED')
   let paymentAttempted = false
+  clientWallet.abortAction = async () => { throw new Error('The test never reserves a payment.') }
   clientWallet.createAction = async () => { paymentAttempted = true; throw new Error('TEST_PAYMENT_DISABLED') }
   await assert.rejects(auth.fetch(origins[0] + '/paid'), /TEST_PAYMENT_DISABLED/)
   assert.equal(paymentAttempted, true)

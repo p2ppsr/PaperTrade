@@ -34,7 +34,7 @@ import {
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, type ReaderChain } from './readerNetwork'
-import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerAuthFetch, readerCheckout, ReaderPaymentDeclinedError, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
 import {
   clearReaderPayment, matchingReaderIntent, matchingReaderPayment, readerPaymentDerivation, readerPaymentHeader, readReaderPayment,
@@ -683,7 +683,10 @@ async function pageFetch (
           return await createPayment(...args)
         }
       }
-      return new AuthFetch(readerWallet(wallet, authorizeOnCurrentChain, identity), undefined, undefined, WALLET_ORIGINATOR)
+      return readerAuthFetch(wallet, { profile: identity, originator: WALLET_ORIGINATOR }, authorizeOnCurrentChain, async (input, init) => {
+        signal.throwIfAborted()
+        return await fetch(input, { ...init, signal, redirect: 'error' })
+      })
     })
   if (!purchase && response.status !== 401 && peerIdentity != null && response.headers.get('x-bsv-auth-identity-key')?.toLowerCase() !== peerIdentity) {
     clearReaderSession()
@@ -1791,6 +1794,13 @@ function Reader (): JSX.Element {
       const pending = currentPage > 1 && paymentPending()
       setPaymentUnconfirmed(pending)
       setCanRetryPayment(canRecoverOriginal())
+      if (err instanceof Error && err.message === 'Timed out waiting for authenticated response.') {
+        setMessage(pending
+          ? 'We couldn’t confirm access yet. Check the original payment before paying again.'
+          : 'The wallet took too long to respond. Finish any open wallet request, then check access again.')
+        postSignal('reader.paid_page_failed', usercomMetadata({ name: 'reader.paid_page_failed', surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, reason: 'wallet_response_timeout' } }))
+        return
+      }
       const profileSwitch = currentPage > 1 && !buying && readerWalletIsSwitchingProfiles(err)
       const nextMessage = profileSwitch
         ? 'Your wallet is getting ready. Checking access is free.'
