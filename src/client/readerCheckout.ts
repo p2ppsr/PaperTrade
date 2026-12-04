@@ -165,8 +165,21 @@ export function readerCheckout (
   savePayment?: (recipient: CreateActionOutput, tx: number[] | Uint8Array) => Promise<void>
 ): (create: CreateAction) => CreateAction {
   let requested = false
+  let preparedTxid: string | undefined
+  let submitted = false
   return create => async (args, originator) => {
     signal.throwIfAborted()
+    const sendWith = args.options?.sendWith
+    if (sendWith != null && sendWith.length > 0) {
+      // SDK 4 prepares with noSend, then submits that exact transaction via a
+      // separate, output-free call. This must never authorize another spend.
+      if (preparedTxid == null || submitted || sendWith.length !== 1 || sendWith[0] !== preparedTxid ||
+          (args.inputs?.length ?? 0) > 0 || (args.outputs?.length ?? 0) > 0 || args.options?.noSend === true) {
+        throw new Error('PaperTrade could not confirm the original prepared payment.')
+      }
+      submitted = true
+      return await create(args, originator)
+    }
     if (requested) throw new Error('This page already has a payment request.')
     const [recipient] = args.outputs ?? []
     if (args.outputs?.length !== 1 || recipient.satoshis !== priceSats) {
@@ -195,6 +208,11 @@ export function readerCheckout (
       throw error
     }
     if (result.tx != null && result.tx.length > 0) {
+      if (args.options?.noSend === true) {
+        const txid = Transaction.fromAtomicBEEF(result.tx).id('hex')
+        if (result.txid != null && result.txid !== txid) throw new Error('The original prepared payment changed.')
+        preparedTxid = txid
+      }
       await savePayment?.(recipient, result.tx)
       if (!signal.aborted) paymentApproved?.()
     }

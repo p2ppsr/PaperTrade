@@ -179,6 +179,27 @@ describe('Reader checkout', () => {
     expect(matchingReaderPayment(saved, { ...scope, peer: 'other' })).toBeUndefined()
   })
 
+  it('lets SDK 4 submit only its original prepared transaction once', async () => {
+    const transaction = new Transaction()
+    transaction.addOutput({ satoshis: 25, lockingScript: new P2PKH().lock(PrivateKey.fromRandom().toPublicKey().toAddress()) })
+    const tx = transaction.toAtomicBEEF()
+    const txid = transaction.id('hex')
+    const create = vi.fn<WalletInterface['createAction']>()
+      .mockResolvedValueOnce({ tx, txid })
+      .mockResolvedValueOnce({ sendWithResults: [{ txid, status: 'unproven' }] })
+    const reserve = vi.fn().mockReturnValue('original')
+    const checkout = readerCheckout(25, 2, new AbortController().signal, reserve, vi.fn())(create)
+    const send = { description: 'Submit prepared payment', options: { sendWith: [txid] } }
+    await expect(checkout(send)).rejects.toThrow('original prepared payment')
+    await checkout({ ...requestedPayment, options: { noSend: true } })
+    await expect(checkout({ ...send, options: { sendWith: ['f'.repeat(64)] } })).rejects.toThrow('original prepared payment')
+    await expect(checkout({ ...send, outputs: requestedPayment.outputs })).rejects.toThrow('original prepared payment')
+    await expect(checkout(send)).resolves.toBeDefined()
+    await expect(checkout(send)).rejects.toThrow('original prepared payment')
+    expect(reserve).toHaveBeenCalledOnce()
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
   it('checks access under merchant authentication and retries only the same saved payment', async () => {
     const merchant = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
     const wallet = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
