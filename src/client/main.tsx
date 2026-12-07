@@ -1001,7 +1001,10 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
   const hasWallet = hasResponsiveWallet()
   const externalMac = !hasWallet && usesExternalMacWallet()
   const macSetup = externalMac && (
-    <p>If your browser asks, allow it to connect to your wallet. If it can’t connect, open Metanet Client and choose <strong>Connect browser apps securely…</strong> from its app menu.</p>
+    <>
+      <p>Allow PaperTrade to connect to apps on your Mac if the browser asks. If you previously blocked it, allow local network access for this site in your browser’s site settings.</p>
+      <p>In Metanet Client, choose <strong>Connect browser apps securely…</strong> from the app menu, then come back and select <strong>Check access</strong>.</p>
+    </>
   )
   const walletOptions = !hasWallet && (
     <div className='wallet-options'>

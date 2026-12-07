@@ -20,19 +20,23 @@ describe('PaperTrade desktop wallet transport', () => {
     const client = new ReaderWalletClient('auto', 'papertrade.example')
     const request = new AbortController()
     const connected = client.connectDesktopWallet(request.signal)
-    expect(browserFetch).toHaveBeenCalledWith('https://localhost:2121/getVersion', expect.objectContaining({ method: 'POST', signal: expect.any(AbortSignal) }))
+    const probe = browserFetch.mock.calls[0][0]
+    expect(probe).toBeInstanceOf(Request)
+    expect(probe).toMatchObject({ url: 'https://localhost:2121/getVersion', method: 'POST' })
     allow?.()
     await connected
     request.abort()
     await expect(client.getNetwork({})).resolves.toEqual({ network: 'testnet' })
     expect(browserFetch).toHaveBeenCalledTimes(2)
-    expect(browserFetch.mock.calls[1][0]).toBe('https://localhost:2121/getNetwork')
-    expect(browserFetch.mock.calls[1][1]?.signal).toBeUndefined()
+    const read = browserFetch.mock.calls[1][0]
+    expect(read).toMatchObject({ url: 'https://localhost:2121/getNetwork', method: 'POST' })
+    expect((read as Request).signal.aborted).toBe(false)
   })
 
   it('cancels discovery when the reader leaves', async () => {
-    const browserFetch = vi.fn<typeof fetch>(async (_input, init) => await new Promise((_resolve, reject) => {
-      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+    const browserFetch = vi.fn<typeof fetch>(async (input) => await new Promise((_resolve, reject) => {
+      const { signal } = input as Request
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
     }))
     vi.stubGlobal('fetch', browserFetch)
     const client = new ReaderWalletClient('auto', 'papertrade.example')

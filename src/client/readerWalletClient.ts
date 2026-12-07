@@ -4,6 +4,12 @@ const LOCAL_WALLET = 'https://localhost:2121'
 const DESKTOP_CONNECTION_TIMEOUT_MS = 20_000
 const MAX_DENIAL_BODY = 4096
 
+async function fetchLocalWallet (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  // Explicit loopback addressing still requires the browser's site permission.
+  const options: RequestInit & { targetAddressSpace: 'loopback' } = { ...init, targetAddressSpace: 'loopback' }
+  return await fetch(new Request(input, options))
+}
+
 async function isExplicitDesktopDenial (response: Response): Promise<boolean> {
   const reader = response.clone().body?.getReader()
   if (reader == null) return false
@@ -46,10 +52,10 @@ export class ReaderWalletClient extends WalletClient {
       // Start the local request from the reader's click so the browser can ask
       // before connecting. Give the person time to answer its permission prompt.
       const candidate = new HTTPWalletJSON(this.originator, LOCAL_WALLET, async (input, init) =>
-        await fetch(input, { ...init, signal: probe.signal }))
+        await fetchLocalWallet(input, { ...init, signal: probe.signal }))
       await candidate.getVersion({})
       signal.throwIfAborted()
-      if (this.substrate === 'auto') this.substrate = new HTTPWalletJSON(this.originator, LOCAL_WALLET)
+      if (this.substrate === 'auto') this.substrate = new HTTPWalletJSON(this.originator, LOCAL_WALLET, fetchLocalWallet)
     } catch {
       // Keep SDK discovery available for other compatible wallets.
       signal.throwIfAborted()
