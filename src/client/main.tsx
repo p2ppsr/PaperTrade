@@ -188,6 +188,7 @@ const PAPERTRADE_GITHUB_URL = 'https://github.com/p2ppsr/PaperTrade'
 let activeWalletRequestContext: Record<string, unknown> = {}
 let activeWalletRequestContextToken = 0
 let cachedWalletSubstrate: WalletSubstrate | null = null
+const responsiveWallets = new WeakSet<WalletClient>()
 let cachedWallet: WalletClient | null = null
 let cachedAuthFetch: AuthFetch | null = null
 
@@ -312,7 +313,7 @@ function summarizeWalletResult (result: unknown): Record<string, unknown> {
 }
 
 function instrumentWalletForTelemetry (wallet: WalletClient): WalletClient {
-  return new Proxy(wallet as unknown as Record<string, unknown>, {
+  const instrumented = new Proxy(wallet as unknown as Record<string, unknown>, {
     get (target, property, receiver) {
       const value = Reflect.get(target, property, receiver)
       if (typeof property !== 'string' || typeof value !== 'function' || !TELEMETRIED_WALLET_METHODS.has(property)) return value
@@ -331,6 +332,7 @@ function instrumentWalletForTelemetry (wallet: WalletClient): WalletClient {
           }
           const rawResult = await value.apply(target, args)
           const result = normalizeWalletResult(property, rawResult)
+          if (property === 'getNetwork' || property === 'getPublicKey') responsiveWallets.add(instrumented)
           postTelemetry('wallet.method_finished', 'info', {
             durationMs: performance.now() - startedAt,
             context: {
@@ -355,6 +357,7 @@ function instrumentWalletForTelemetry (wallet: WalletClient): WalletClient {
       }
     }
   }) as unknown as WalletClient
+  return instrumented
 }
 
 function hasReactNativeWalletBridge (): boolean {
@@ -368,6 +371,10 @@ function hasWindowCwiWalletBridge (): boolean {
 
 function hasEmbeddedWalletBridge (): boolean {
   return hasReactNativeWalletBridge() || hasWindowCwiWalletBridge()
+}
+
+function hasResponsiveWallet (): boolean {
+  return hasEmbeddedWalletBridge() || (cachedWallet != null && responsiveWallets.has(cachedWallet))
 }
 
 function getWalletSubstrate (): WalletSubstrate {
@@ -457,7 +464,11 @@ function isAbortError (err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError'
 }
 
-type WalletRequestOptions = RequestInit & { paymentRetryAttempts?: number }
+type WalletRequestOptions = RequestInit & {
+  paymentRetryAttempts?: number
+  allowPayments?: boolean
+  expectedIdentityKey?: string
+}
 
 async function authFetch (
   url: string,
@@ -666,10 +677,10 @@ async function pageFetch (
     return { chain, response: await fetchReaderVisitPage(pageUrl, visit, signal) }
   }
   const response = await authFetch(purchase ? pageUrl : `${pageUrl}&purchase=check`,
-    { signal, paymentRetryAttempts: 1 },
+    { signal, paymentRetryAttempts: 1, allowPayments: purchase, expectedIdentityKey: peerIdentity },
     purchase ? 'unlock this page' : 'check access to this page',
     () => {
-      const wallet = getWallet()
+      const wallet = currentWallet
       if (authorize == null) {
         return readerAccessSession(wallet, { chain, profile: identity, origin: window.location.origin, peerIdentity, originator: WALLET_ORIGINATOR })
       }
@@ -848,10 +859,10 @@ function normalizeWalletTransportError (err: unknown): Error {
     lower.includes('reactnativewebview property') ||
     lower.includes('window.cwi')
   if (!isTransportFailure) return err instanceof Error ? err : new Error(raw === '' ? 'Wallet request failed' : raw)
-  if (hasEmbeddedWalletBridge()) {
-    return new Error('Wallet connection needs attention. PaperTrade is open in a wallet browser, but the wallet request did not complete. Sign in, approve any pending wallet prompts, and retry.')
+  if (hasResponsiveWallet()) {
+    return new Error('The wallet connection was interrupted. Finish any open wallet request, then check access again.')
   }
-  return new Error('BRC100 wallet setup is needed to continue. Open PaperTrade in Metanet Explorer, BSV Browser, or another compatible BRC100 wallet browser.')
+  return new Error('PaperTrade couldn’t connect to a wallet. Open your wallet or check your browser connection, then try again.')
 }
 
 function usercomRuntime (): UsercomRuntime {
@@ -909,6 +920,7 @@ function friendlyErrorMessage (err: unknown, fallback: string): string {
 function isWalletHelpMessage (message: string): boolean {
   const lower = message.toLowerCase()
   return lower.includes('wallet connection') ||
+    lower.includes('connect to a wallet') ||
     lower.includes('wallet request timed out') ||
     lower.includes('wallet setup is needed') ||
     lower.includes('no wallet available') ||
@@ -980,7 +992,7 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
     )
   }
   const options = platformWalletOptions()
-  const hasWallet = hasEmbeddedWalletBridge()
+  const hasWallet = hasResponsiveWallet()
   const walletOptions = !hasWallet && (
     <div className='wallet-options'>
       {options.map(option => (
@@ -1018,11 +1030,11 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
         <button className='wallet-close' type='button' onClick={() => setDismissed(true)}>Close</button>
         <div className='wallet-help-copy'>
           <span className='step-label'>{hasWallet ? 'Wallet connected' : 'Wallet needed'}</span>
-          <h2>{hasWallet ? 'Approve this wallet request' : 'Continue with a BRC100 wallet'}</h2>
+          <h2>{hasWallet ? 'Check your wallet' : 'Connect your wallet'}</h2>
           <p>
             {hasWallet
-              ? 'PaperTrade is open in a compatible wallet browser. Sign in if needed, approve any pending wallet prompt, then retry this page.'
-              : 'You have reached a wallet-protected step. Install a compatible wallet browser, open PaperTrade there, and return to this page to continue.'}
+              ? 'Finish any open request in your wallet, then check access again.'
+              : 'Open your wallet and allow your browser to connect. If you need a wallet, choose one below.'}
           </p>
         </div>
         {walletOptions}
@@ -1806,12 +1818,14 @@ function Reader (): JSX.Element {
         ? 'Your wallet is getting ready. Checking access is free.'
         : friendlyErrorMessage(err, 'Unable to load page')
       const declined = !buying && readerAccessWasDeclined(err)
-      const helpInline = currentPage > 1 && !buying && (declined || isWalletHelpMessage(nextMessage))
+      const helpInline = currentPage > 1 && (declined || isWalletHelpMessage(nextMessage))
       setReadOnlyWalletHelp(helpInline)
       if (helpInline) {
         setMessage(declined
           ? 'Reading access was declined. You can check again for free.'
-          : 'We couldn’t check access. Try again when your wallet is ready. Checking is free.')
+          : pending
+            ? 'We couldn’t confirm access yet.'
+            : 'We couldn’t check access. Try again when your wallet is ready. Checking is free.')
       } else {
         setMessage(profileSwitch || !pending ? nextMessage : 'We couldn’t confirm access yet.')
       }
@@ -1857,7 +1871,7 @@ function Reader (): JSX.Element {
 
   const showAccessCheck = currentPage > 1 && imageUrl == null
   const readerStatus = paymentApproved ? 'Payment approved. Checking page access…' : message
-  const showStatus = readerStatus !== '' && (paymentApproved || !isWalletHelpMessage(readerStatus))
+  const showStatus = readerStatus !== '' && (paymentApproved || readOnlyWalletHelp || !isWalletHelpMessage(readerStatus))
 
   return (
     <section className='reader'>
