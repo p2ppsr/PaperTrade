@@ -1,6 +1,11 @@
+import { readFileSync } from 'node:fs'
 import knex, { type Knex } from 'knex'
 
 const rawPort = Number(process.env.SQL_DATABASE_PORT ?? '3306')
+const databaseCaFile = process.env.SQL_DATABASE_CA_FILE
+const databaseSsl = databaseCaFile == null || databaseCaFile === ''
+  ? undefined
+  : { ca: readFileSync(databaseCaFile, 'utf8'), rejectUnauthorized: true, verifyIdentity: true }
 
 export const db: Knex = knex({
   client: process.env.SQL_CLIENT ?? 'mysql2',
@@ -13,7 +18,8 @@ export const db: Knex = knex({
     port: Number.isNaN(rawPort) ? 3306 : rawPort,
     user: process.env.SQL_DATABASE_USER,
     password: process.env.SQL_DATABASE_PASSWORD,
-    database: process.env.SQL_DATABASE_DB_NAME
+    database: process.env.SQL_DATABASE_DB_NAME,
+    ...(databaseSsl === undefined ? {} : { ssl: databaseSsl })
   }
 })
 
