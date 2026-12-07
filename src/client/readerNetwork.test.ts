@@ -1,9 +1,26 @@
 import { describe, expect, it, vi } from 'vitest'
-import { assertPaperTradeWalletNetwork } from './readerNetwork'
+import { assertPaperTradeWalletNetwork, checkReaderNetwork } from './readerNetwork'
 
 const terraHeader = '00000020a453e000e21dd52569609a4cc10d2a4f2a8a2e00b8678b471d17186a00000000586dc28762b76c261e0f8304019f53e4fc4c5ed95d77e13185a86af656b2da055d93c46affff001d00a87231'
 
 describe('PaperTrade wallet chain', () => {
+  it('waits for a cold wallet through repeated pre-dispatch transitions', async () => {
+    vi.useFakeTimers()
+    try {
+      const wallet = {
+        getNetwork: vi.fn().mockRejectedValueOnce(new Error('Wallet profile is changing.'))
+          .mockRejectedValueOnce(new Error('Wallet profile is changing.'))
+          .mockResolvedValue({ network: 'testnet' }),
+        getHeaderForHeight: vi.fn().mockResolvedValue({ header: terraHeader })
+      }
+      const result = checkReaderNetwork('ttn', wallet, new AbortController().signal)
+      await vi.advanceTimersByTimeAsync(2250)
+      await result
+      expect(wallet.getNetwork).toHaveBeenCalledTimes(3)
+      expect(wallet.getHeaderForHeight).toHaveBeenCalledTimes(1)
+    } finally { vi.useRealTimers() }
+  })
+
   it('checks the published Terra block, not only the generic testnet name', async () => {
     const wallet = {
       getNetwork: vi.fn().mockResolvedValue({ network: 'testnet' }),

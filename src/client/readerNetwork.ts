@@ -43,28 +43,31 @@ export async function readPaperTradeServerChain (signal?: AbortSignal): Promise<
 }
 
 export async function checkReaderNetwork (chain: ReaderChain, wallet: NetworkWallet, signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted()
-  try {
-    await assertPaperTradeWalletNetwork(chain, wallet)
-  } catch (err) {
-    if (!readerWalletIsSwitchingProfiles(err)) throw err
+  const startupDelays = [750, 1500, 3000, 6000, 8000]
+  for (let attempt = 0; ; attempt += 1) {
     signal.throwIfAborted()
-    // The native bridge rejected before dispatch. Retry only these read-only network calls.
-    await new Promise<void>((resolve, reject) => {
-      const abort = (): void => {
-        clearTimeout(timer)
-        reject(signal.reason)
-      }
-      const timer = setTimeout(() => {
-        signal.removeEventListener('abort', abort)
-        resolve()
-      }, 750)
-      signal.addEventListener('abort', abort, { once: true })
-    })
-    signal.throwIfAborted()
-    await assertPaperTradeWalletNetwork(chain, wallet)
+    try {
+      await assertPaperTradeWalletNetwork(chain, wallet)
+      signal.throwIfAborted()
+      return
+    } catch (err) {
+      const delay = startupDelays[attempt]
+      if (delay == null || !readerWalletIsSwitchingProfiles(err)) throw err
+      signal.throwIfAborted()
+      // The native bridge rejected before dispatch. Only read-only network calls can retry.
+      await new Promise<void>((resolve, reject) => {
+        const abort = (): void => {
+          clearTimeout(timer)
+          reject(signal.reason)
+        }
+        const timer = setTimeout(() => {
+          signal.removeEventListener('abort', abort)
+          resolve()
+        }, delay)
+        signal.addEventListener('abort', abort, { once: true })
+      })
+    }
   }
-  signal.throwIfAborted()
 }
 
 export async function assertPaperTradeWalletNetwork (chain: ReaderChain, wallet: NetworkWallet): Promise<void> {
