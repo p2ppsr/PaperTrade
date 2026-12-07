@@ -994,6 +994,11 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
   }
   const options = platformWalletOptions()
   const hasWallet = hasResponsiveWallet()
+  const externalMac = !hasWallet && /Macintosh/i.test(window.navigator.userAgent) &&
+    window.navigator.maxTouchPoints < 2
+  const macSetup = externalMac && (
+    <p>Using Metanet Client on your Mac? Open its app menu and choose <strong>Connect browser apps securely…</strong>. Finish the macOS prompt, then return here and check access again.</p>
+  )
   const walletOptions = !hasWallet && (
     <div className='wallet-options'>
       {options.map(option => (
@@ -1017,6 +1022,7 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
             ? 'Sign in with the wallet profile you used for this page. If the wallet shows a request, review it there.'
             : 'Open PaperTrade in a compatible wallet browser to check your page access.'}
         </p>
+        {macSetup}
         {walletOptions}
         {onUseStandardWallet != null && (
           <button className='button secondary' type='button' onClick={onUseStandardWallet}>Use standard wallet connection</button>
@@ -1038,6 +1044,7 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
               : 'Open your wallet and allow your browser to connect. If you need a wallet, choose one below.'}
           </p>
         </div>
+        {macSetup}
         {walletOptions}
         <div className='wallet-actions'>
           {freePageUrl != null && <Link className='button secondary' to={freePageUrl}><BookOpen size={18} /> Read page 1 free</Link>}
@@ -1808,6 +1815,7 @@ function Reader (): JSX.Element {
       setPaymentUnconfirmed(pending)
       setCanRetryPayment(canRecoverOriginal())
       if (err instanceof Error && err.message === 'Timed out waiting for authenticated response.') {
+        setReadOnlyWalletHelp(!pending)
         setMessage(pending
           ? 'We couldn’t confirm access yet. Check the original payment before paying again.'
           : 'The wallet took too long to respond. Finish any open wallet request, then check access again.')
