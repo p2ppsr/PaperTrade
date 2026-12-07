@@ -190,7 +190,7 @@ let activeWalletRequestContext: Record<string, unknown> = {}
 let activeWalletRequestContextToken = 0
 let cachedWalletSubstrate: WalletSubstrate | null = null
 const responsiveWallets = new WeakSet<WalletClient>()
-let cachedWallet: WalletClient | null = null
+let cachedWallet: ReaderWalletClient | null = null
 let cachedAuthFetch: AuthFetch | null = null
 
 function clearReaderConnections (): void {
@@ -201,7 +201,7 @@ function clearReaderConnections (): void {
 window.addEventListener(WALLET_CONTEXT_CHANGED, clearReaderConnections)
 window.addEventListener('pagehide', clearReaderConnections)
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') clearReaderConnections()
+  if (document.visibilityState === 'hidden' && hasEmbeddedWalletBridge()) clearReaderConnections()
 })
 interface ReaderPageImage {
   src: string
@@ -276,7 +276,7 @@ function resetWalletClients (reason: string): void {
   postTelemetry('wallet.client_reset', 'warn', { context: { reason } })
 }
 
-function getWallet (): WalletClient {
+function getWallet (): ReaderWalletClient {
   const substrate = getWalletSubstrate()
   if (cachedWallet == null || cachedWalletSubstrate !== substrate) {
     cachedWalletSubstrate = substrate
@@ -313,7 +313,7 @@ function summarizeWalletResult (result: unknown): Record<string, unknown> {
   })
 }
 
-function instrumentWalletForTelemetry (wallet: WalletClient): WalletClient {
+function instrumentWalletForTelemetry (wallet: ReaderWalletClient): ReaderWalletClient {
   const instrumented = new Proxy(wallet as unknown as Record<string, unknown>, {
     get (target, property, receiver) {
       const value = Reflect.get(target, property, receiver)
@@ -357,7 +357,7 @@ function instrumentWalletForTelemetry (wallet: WalletClient): WalletClient {
         }
       }
     }
-  }) as unknown as WalletClient
+  }) as unknown as ReaderWalletClient
   return instrumented
 }
 
@@ -372,6 +372,11 @@ function hasWindowCwiWalletBridge (): boolean {
 
 function hasEmbeddedWalletBridge (): boolean {
   return hasReactNativeWalletBridge() || hasWindowCwiWalletBridge()
+}
+
+function usesExternalMacWallet (): boolean {
+  return getWalletSubstrate() === 'auto' && /Macintosh/i.test(window.navigator.userAgent) &&
+    window.navigator.maxTouchPoints < 2
 }
 
 function hasResponsiveWallet (): boolean {
@@ -994,10 +999,9 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
   }
   const options = platformWalletOptions()
   const hasWallet = hasResponsiveWallet()
-  const externalMac = !hasWallet && /Macintosh/i.test(window.navigator.userAgent) &&
-    window.navigator.maxTouchPoints < 2
+  const externalMac = !hasWallet && usesExternalMacWallet()
   const macSetup = externalMac && (
-    <p>Using Metanet Client on your Mac? Open its app menu and choose <strong>Connect browser apps securely…</strong>. Finish the macOS prompt, then return here and check access again.</p>
+    <p>If your browser asks, allow it to connect to your wallet. If it can’t connect, open Metanet Client and choose <strong>Connect browser apps securely…</strong> from its app menu.</p>
   )
   const walletOptions = !hasWallet && (
     <div className='wallet-options'>
@@ -1770,6 +1774,11 @@ function Reader (): JSX.Element {
     setMessage(currentPage === 1 ? 'Loading page…' : buying ? 'Waiting for your wallet…' : retryOriginal === true ? 'Checking the original payment…' : 'Checking access…')
     setIsLoading(true)
     try {
+      if (currentPage > 1 && usesExternalMacWallet() && !hasResponsiveWallet() && recheckIdentity !== true && standardWallet !== true) {
+        setMessage('Check access with your wallet. Checking is free.')
+        return
+      }
+      if (recheckIdentity === true && usesExternalMacWallet()) await getWallet().connectDesktopWallet(signal)
       const cachedImage = currentPage === 1 ? cachedReaderPageImage(id, currentPage) : undefined
       if (cachedImage != null) {
         await renderImage(cachedImage, true)
@@ -1870,7 +1879,11 @@ function Reader (): JSX.Element {
       setMessage('Check access to continue with your current wallet.')
     }
     window.addEventListener(WALLET_CONTEXT_CHANGED, walletChanged)
-    const hidden = (): void => { if (document.visibilityState === 'hidden') walletChanged() }
+    // Switching to the separate Desktop wallet to respond to a prompt is part
+    // of the journey. Native profile changes still invalidate the reader.
+    const hidden = (): void => {
+      if (document.visibilityState === 'hidden' && hasEmbeddedWalletBridge()) walletChanged()
+    }
     document.addEventListener('visibilitychange', hidden)
     return () => {
       window.removeEventListener(WALLET_CONTEXT_CHANGED, walletChanged)

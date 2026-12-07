@@ -1,6 +1,7 @@
 import { HTTPWalletJSON, WalletClient } from '@bsv/sdk'
 
 const LOCAL_WALLET = 'https://localhost:2121'
+const DESKTOP_CONNECTION_TIMEOUT_MS = 20_000
 const MAX_DENIAL_BODY = 4096
 
 async function isExplicitDesktopDenial (response: Response): Promise<boolean> {
@@ -33,6 +34,30 @@ async function isExplicitDesktopDenial (response: Response): Promise<boolean> {
 
 export class ReaderWalletClient extends WalletClient {
   private desktopTransport?: HTTPWalletJSON
+
+  async connectDesktopWallet (signal: AbortSignal): Promise<void> {
+    if (this.substrate !== 'auto') return
+    const probe = new AbortController()
+    const cancel = (): void => probe.abort(signal.reason)
+    const timeout = setTimeout(() => probe.abort(), DESKTOP_CONNECTION_TIMEOUT_MS)
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      signal.throwIfAborted()
+      // Start the local request from the reader's click so the browser can ask
+      // before connecting. Give the person time to answer its permission prompt.
+      const candidate = new HTTPWalletJSON(this.originator, LOCAL_WALLET, async (input, init) =>
+        await fetch(input, { ...init, signal: probe.signal }))
+      await candidate.getVersion({})
+      signal.throwIfAborted()
+      if (this.substrate === 'auto') this.substrate = new HTTPWalletJSON(this.originator, LOCAL_WALLET)
+    } catch {
+      // Keep SDK discovery available for other compatible wallets.
+      signal.throwIfAborted()
+    } finally {
+      clearTimeout(timeout)
+      signal.removeEventListener('abort', cancel)
+    }
+  }
 
   override async connectToSubstrate (): Promise<void> {
     await super.connectToSubstrate()
