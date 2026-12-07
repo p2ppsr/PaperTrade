@@ -1,7 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { AuthFetch, Hash, Utils, WalletClient } from '@bsv/sdk'
+import { AuthFetch, Hash, Utils, type WalletClient } from '@bsv/sdk'
 import { Activity, BookOpen, Check, ExternalLink, FileText, Github, HelpCircle, Home, Image, Info, Library, MessageCircle, Monitor, Palette, Pause, Play, RefreshCw, Search, Settings, Share2, SlidersHorizontal, Smartphone, Square, Upload, User, Volume2, X } from 'lucide-react'
 import './styles.css'
 import {
@@ -36,6 +36,7 @@ import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, type ReaderChain } from './readerNetwork'
 import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerAuthFetch, readerCheckout, ReaderPaymentDeclinedError, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
+import { ReaderWalletClient } from './readerWalletClient'
 import {
   clearReaderPayment, matchingReaderIntent, matchingReaderPayment, readerPaymentDerivation, readerPaymentHeader, readReaderPayment,
   reserveReaderPayment, saveReaderPayment, type ReaderPaymentScope, type SavedReaderPayment
@@ -279,7 +280,7 @@ function getWallet (): WalletClient {
   const substrate = getWalletSubstrate()
   if (cachedWallet == null || cachedWalletSubstrate !== substrate) {
     cachedWalletSubstrate = substrate
-    cachedWallet = instrumentWalletForTelemetry(new WalletClient(substrate, WALLET_ORIGINATOR))
+    cachedWallet = instrumentWalletForTelemetry(new ReaderWalletClient(substrate, WALLET_ORIGINATOR))
     cachedAuthFetch = null
     postTelemetry('wallet.client_created', 'info', { context: { walletSubstrate: substrate } })
   }
