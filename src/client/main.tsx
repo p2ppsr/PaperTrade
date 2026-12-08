@@ -683,7 +683,7 @@ async function pageFetch (
     return { chain, response: await fetchReaderVisitPage(pageUrl, visit, signal) }
   }
   const response = await authFetch(purchase ? pageUrl : `${pageUrl}&purchase=check`,
-    { signal, paymentRetryAttempts: 1, allowPayments: purchase, expectedIdentityKey: peerIdentity },
+    { signal, method: purchase ? 'POST' : 'GET', paymentRetryAttempts: 1, allowPayments: purchase, expectedIdentityKey: peerIdentity },
     purchase ? 'unlock this page' : 'check access to this page',
     () => {
       const wallet = currentWallet

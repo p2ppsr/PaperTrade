@@ -1,7 +1,7 @@
 import { closeHttpServer } from './shutdown.js'
 /* eslint-disable @typescript-eslint/no-misused-promises */
 import 'dotenv/config'
-import express, { type NextFunction, type Request, type Response } from 'express'
+import express, { type NextFunction, type Request, type RequestHandler, type Response } from 'express'
 import bodyParser from 'body-parser'
 import multer from 'multer'
 import path from 'path'
@@ -1094,7 +1094,6 @@ async function createApp (): Promise<express.Express> {
     })
     next()
   })
-  app.use(bodyParser.json({ limit: JSON_BODY_LIMIT }))
   app.use((req, res, next) => {
     res.header('Access-Control-Allow-Origin', '*')
     res.header('Access-Control-Allow-Headers', '*')
@@ -1123,15 +1122,32 @@ async function createApp (): Promise<express.Express> {
     }
   })
 
-  app.use(createAuthMiddleware({
+  const readerPurchasePath = new RegExp('^' + ROUTING_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/publications/[^/]+/pages/[^/]+$')
+  const parseJson = bodyParser.json({ limit: JSON_BODY_LIMIT })
+  const authOptions = {
     wallet: walletBootstrap.wallet,
     allowUnauthenticated: true,
     sessionManager: protocolState.sessionManager
-  }))
+  }
+  const authenticate = createAuthMiddleware(authOptions)
+  const authenticatePurchase = createAuthMiddleware({ ...authOptions, captureRawBody: true })
+  app.use((req, res, next) => {
+    // The paid-page POST owns its bytes through authentication. Other routes
+    // retain their existing parsers, including document upload.
+    if (req.method === 'POST' && readerPurchasePath.test(req.path)) {
+      authenticatePurchase(req, res, next)
+      return
+    }
+    parseJson(req, res, error => {
+      if (error != null) next(error)
+      else authenticate(req, res, next)
+    })
+  })
 
   const pagePaymentMiddleware = createPaymentMiddleware({
     wallet: walletBootstrap.wallet,
     replayStore: protocolState.replayStore,
+    enableMultipart: true,
     calculateRequestPrice: calculatePagePrice as any
   })
   const paidPagePaymentMiddleware = paymentForPaidPagesOnly(pagePaymentMiddleware)
@@ -1417,7 +1433,17 @@ async function createApp (): Promise<express.Express> {
     }
   }
 
-  api.get('/publications/:id/pages/:pageNumber', (req, res, next) => {
+  const readerPagePath = '/publications/:id/pages/:pageNumber'
+  const deliverReaderPage: RequestHandler = async (req, res, next) => {
+    try {
+      await sendPageImage(req, res, walletBootstrap.privateKeyHex)
+    } catch (err) {
+      next(err)
+    }
+  }
+  api.post(readerPagePath, requireReaderForPaidPage, verifyReaderPage, paidPagePaymentMiddleware, deliverReaderPage)
+
+  api.get(readerPagePath, (req, res, next) => {
     const credential = req.get(READER_ACCESS_HEADER)
     if (credential == null) {
       next()
@@ -1450,13 +1476,7 @@ async function createApp (): Promise<express.Express> {
     } catch (err) {
       next(err)
     }
-  }, async (req, res, next) => {
-    try {
-      await sendPageImage(req, res, walletBootstrap.privateKeyHex)
-    } catch (err) {
-      next(err)
-    }
-  })
+  }, deliverReaderPage)
 
   api.get('/me/profile', requireAuth, async (req, res) => {
     const identityKey = identityKeyOf(req)

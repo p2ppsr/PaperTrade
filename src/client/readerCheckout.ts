@@ -1,4 +1,5 @@
 import { AuthFetch, Transaction, Utils, type CreateActionOutput, type WalletInterface } from '@bsv/sdk'
+import { preparePaymentTransport, resolvePaymentTransportLimits } from '@bsv/sdk/auth/utils/paymentTransport'
 import type { ReaderChain } from './readerNetwork'
 import { isOriginalReaderPayment, type OriginalReaderPayment } from '../shared/originalReaderPayment'
 
@@ -230,7 +231,8 @@ export async function retryReaderPayment (
   const scopedFetch: typeof fetch = async (input, init) => {
     const address = input instanceof Request ? input.url : input
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
-    if (new URL(address).origin !== scope.origin || (headers.has('x-bsv-payment') &&
+    const sendsPayment = headers.has('x-bsv-payment') || headers.get('content-type')?.startsWith('multipart/form-data;') === true
+    if (new URL(address).origin !== scope.origin || (sendsPayment &&
         (!headers.has('x-bsv-auth-signature') || headers.get('x-bsv-auth-identity-key') !== scope.profile))) {
       throw new Error('This payment requires a verified PaperTrade connection.')
     }
@@ -253,7 +255,16 @@ export async function retryReaderPayment (
   if ((await reader.getPublicKey({ identityKey: true })).publicKey !== scope.profile) {
     throw new Error('Open the original wallet to retry delivery.')
   }
-  const response = await client.fetch(url, { headers: { 'x-bsv-payment': header } })
+  const payment = preparePaymentTransport(header, { method: 'POST', headers: {} },
+    new Set(['header', 'multipart']), resolvePaymentTransportLimits())
+  const response = await client.fetch(url, {
+    method: 'POST',
+    headers: payment.headers,
+    body: payment.body,
+    allowPayments: false,
+    expectedIdentityKey: scope.peerIdentity,
+    signal
+  })
   if (response.headers.get('x-bsv-auth-identity-key')?.toLowerCase() !== scope.peerIdentity) {
     throw new Error('PaperTrade could not confirm delivery. Your original payment is still saved.')
   }

@@ -1,10 +1,11 @@
 import { once } from 'node:events'
 import { runInNewContext } from 'node:vm'
 import { createAuthMiddleware } from '@bsv/auth-express-middleware'
-import { MerklePath, P2PKH, PrivateKey, ProtoWallet, PublicKey, Transaction, Utils, createNonce, type WalletInterface } from '@bsv/sdk'
+import { createPaymentMiddleware } from '@bsv/payment-express-middleware'
+import { LockingScript, MerklePath, P2PKH, PrivateKey, ProtoWallet, PublicKey, Transaction, UnlockingScript, Utils, createNonce, type WalletInterface } from '@bsv/sdk'
 import express from 'express'
 import { describe, expect, it, vi } from 'vitest'
-import { clearReaderSession, findOriginalReaderPayment, readerAccessSession, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, findOriginalReaderPayment, readerAccessSession, readerAuthFetch, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { checkReaderNetwork, readerWalletIsSwitchingProfiles } from './readerNetwork'
 import { matchingReaderPayment, readerPaymentHeader } from './readerPaymentJournal'
 import { loadMinedTerraPayment, recoverOriginalReaderPayment } from '../server/originalReaderPayment'
@@ -200,6 +201,88 @@ describe('Reader checkout', () => {
     expect(create).toHaveBeenCalledTimes(2)
   })
 
+  it('submits and redelivers one oversized payment with exact-byte authentication', async () => {
+    const merchant = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+    const wallet = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+    const internalize = vi.fn().mockResolvedValue({ accepted: true })
+    merchant.internalizeAction = internalize
+    const ancestor = new Transaction()
+    ancestor.addOutput({ satoshis: 100, lockingScript: new P2PKH().lock(PrivateKey.fromRandom().toPublicKey().toAddress()) })
+    for (let i = 0; i < 440; i++) {
+      ancestor.addOutput({ satoshis: 1, lockingScript: ancestor.outputs[0].lockingScript })
+    }
+    let txid = ''
+    let original = ''
+    let delivered = false
+    wallet.abortAction = vi.fn()
+    wallet.createAction = vi.fn<WalletInterface['createAction']>(async args => {
+      if (args.options?.sendWith != null) {
+        expect(args.options.sendWith).toEqual([txid])
+        expect(args.outputs).toBeUndefined()
+        return { sendWithResults: [{ txid, status: 'unproven' }] }
+      }
+      const recipient = args.outputs?.[0]
+      if (recipient == null) throw new Error('Expected the approved recipient.')
+      const tx = new Transaction()
+      tx.addInput({ sourceTransaction: ancestor, sourceOutputIndex: 0, unlockingScript: new UnlockingScript() })
+      tx.addOutput({ satoshis: 25, lockingScript: LockingScript.fromHex(recipient.lockingScript) })
+      txid = tx.id('hex')
+      const bytes = tx.toAtomicBEEF()
+      expect(bytes.length).toBeGreaterThan(8192)
+      return { txid, tx: bytes }
+    })
+    const app = express()
+    app.use(createAuthMiddleware({ wallet: merchant, captureRawBody: true }))
+    app.get('/page', (_req, res) => {
+      res.status(delivered ? 200 : 409).json(delivered ? { access: 'owned' } : { code: 'PAGE_LOCKED' })
+    })
+    const payment = createPaymentMiddleware({ wallet: merchant, enableMultipart: true, calculateRequestPrice: () => 25 })
+    let dropOriginalResponse = true
+    app.post('/page', (req, res, next) => {
+      if (req.get('content-type')?.startsWith('multipart/form-data;') === true && dropOriginalResponse) {
+        dropOriginalResponse = false
+        res.status(503).json({ access: 'unconfirmed' })
+        return
+      }
+      next()
+    }, payment, (_req, res) => {
+      delivered = true
+      res.json({ access: 'paid' })
+    })
+    const server = app.listen(0, '127.0.0.1')
+    const signal = new AbortController().signal
+    try {
+      await once(server, 'listening')
+      const address = server.address()
+      if (address == null || typeof address === 'string') throw new Error('Expected a bound HTTP port.')
+      const origin = `http://127.0.0.1:${address.port}`
+      const url = origin + '/page'
+      const { publicKey: profile } = await wallet.getPublicKey({ identityKey: true })
+      const { publicKey: peerIdentity } = await merchant.getPublicKey({ identityKey: true })
+      const scope = { chain: 'ttn' as const, profile, peerIdentity, origin, originator: 'localhost' }
+      const checkout = readerCheckout(25, 2, signal, () => 'original', vi.fn(), undefined, async (recipient, bytes) => {
+        original = readerPaymentHeader(recipient, bytes, peerIdentity) ?? ''
+      })
+      const client = readerAuthFetch(wallet, scope, checkout)
+      const first = await client.fetch(url, { method: 'POST', signal, expectedIdentityKey: peerIdentity })
+      expect(first.status).toBe(503)
+      expect(original.length).toBeGreaterThan(8192)
+      expect(internalize).not.toHaveBeenCalled()
+      const recovered = await retryReaderPayment(url, wallet, scope, original, signal)
+      await expect(recovered.json()).resolves.toEqual({ access: 'paid' })
+      const reread = await retryReaderPayment(url, wallet, scope, original, signal)
+      await expect(reread.json()).resolves.toEqual({ access: 'owned' })
+      expect(internalize).toHaveBeenCalledOnce()
+      expect(wallet.createAction).toHaveBeenCalledTimes(2)
+      expect(wallet.abortAction).not.toHaveBeenCalled()
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => {
+        server.close(error => error == null ? resolve() : reject(error))
+      })
+    }
+  })
+
   it('checks access under merchant authentication and retries only the same saved payment', async () => {
     const merchant = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
     const wallet = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
@@ -210,11 +293,11 @@ describe('Reader checkout', () => {
     app.use(express.json())
     app.use(createAuthMiddleware({ wallet: merchant }))
     app.get('/page', (req, res) => {
-      if (req.query.purchase === 'check') {
-        expect(req.get('x-bsv-payment')).toBeUndefined()
-        res.status(owned ? 200 : 409).json(owned ? { access: 'owned' } : { code: 'PAGE_LOCKED' })
-        return
-      }
+      expect(req.query.purchase).toBe('check')
+      expect(req.get('x-bsv-payment')).toBeUndefined()
+      res.status(owned ? 200 : 409).json(owned ? { access: 'owned' } : { code: 'PAGE_LOCKED' })
+    })
+    app.post('/page', (req, res) => {
       received(req.get('x-bsv-payment'))
       owned = true
       res.json({ access: 'paid' })
@@ -312,11 +395,11 @@ describe('Reader checkout', () => {
       void restore().then(transaction => res.json({ transaction })).catch(next)
     })
     app.get('/page', (req, res) => {
-      if (req.query.purchase === 'check') {
-        expect(req.get('x-bsv-payment')).toBeUndefined()
-        res.status(received == null ? 409 : 200).json(received == null ? { code: 'PAGE_LOCKED' } : {})
-        return
-      }
+      expect(req.query.purchase).toBe('check')
+      expect(req.get('x-bsv-payment')).toBeUndefined()
+      res.status(received == null ? 409 : 200).json(received == null ? { code: 'PAGE_LOCKED' } : {})
+    })
+    app.post('/page', (req, res) => {
       expect(received).toBeUndefined()
       received = req.get('x-bsv-payment')
       res.status(200).json({})
