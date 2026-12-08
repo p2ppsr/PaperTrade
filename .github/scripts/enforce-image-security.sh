@@ -14,7 +14,7 @@ fi
 jq -e '
   .Metadata.OS.Family == "ubuntu" and .Metadata.OS.Name == "26.04" and
   any(.Results[]?; .Class == "os-pkgs" and ((.Packages // []) | length) > 0) and
-  any(.Results[]?; .Class == "lang-pkgs" and .Type == "npm" and ((.Packages // []) | length) > 0)
+  any(.Results[]?; .Class == "lang-pkgs" and .Type == "node-pkg" and ((.Packages // []) | length) > 0)
 ' "$report_file" >/dev/null || { echo 'The scan must include Ubuntu 26.04 and npm inventories' >&2; exit 2; }
 
 jq -e '
