@@ -23,7 +23,7 @@ jq -e '.OSType == "linux" and (.Architecture == "x86_64" or .Architecture == "am
 registry_push="${REGISTRY_PUSH:-registry.cars-operator-system.svc.cluster.local:5000}"
 registry_pull="${REGISTRY_PULL:-registry.cars-operator-system.svc.cluster.local:5000}"
 image_tag="${IMAGE_TAG:-${source_sha:0:12}-production-$(date -u +%F)}"
-runtime_base_tag="${RUNTIME_BASE_TAG:-node24-trixie-docs-r2}"
+runtime_base_tag="${RUNTIME_BASE_TAG:-node24-ubuntu2604-docs-r1}"
 build_target="${BUILD_TARGET:-app}"
 [[ "$build_target" == app || "$build_target" == runtime-base || "$build_target" == all ]] || { echo 'Invalid BUILD_TARGET' >&2; exit 2; }
 runtime_repo="${registry_push}/p2ppsr/papertrade-runtime-base"
@@ -60,6 +60,7 @@ docker build --platform linux/amd64 --no-cache --network=none \
 ARG RUNTIME_BASE_IMAGE=scratch
 FROM ${RUNTIME_BASE_IMAGE}
 RUN node -e "require('node:assert/strict').equal(process.versions.node,'24.22.1')"
+RUN . /etc/os-release && [ "$ID" = ubuntu ] && [ "$VERSION_ID" = 26.04 ]
 DOCKERFILE
 last_image="$runtime_base_image"
 last_digest="$runtime_base_digest"

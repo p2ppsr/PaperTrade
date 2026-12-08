@@ -28,5 +28,5 @@ chmod 0700 "$work_dir/trivy"
 env -u SQL_DATABASE_USER -u SQL_DATABASE_PASSWORD -u SERVER_PRIVATE_KEY \
   -u DOCKER_HOST -u DOCKER_CONFIG \
   "$work_dir/trivy" image --input "$work_dir/papertrade.tar" \
-  --scanners vuln --format json --output trivy-production-image.json
+  --scanners vuln --list-all-pkgs --format json --output trivy-production-image.json
 .github/scripts/enforce-image-security.sh trivy-production-image.json
