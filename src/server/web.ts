@@ -195,76 +195,53 @@ export function appManifest (serverPublicKey?: string, appearance?: AppearanceMe
 }
 
 function metanetManifest (serverPublicKey?: string): Record<string, unknown> {
+  const merchant = typeof serverPublicKey === 'string' && /^(02|03)[\da-f]{64}$/i.test(serverPublicKey)
+    ? serverPublicKey.toLowerCase()
+    : undefined
   return {
     schemaVersion: 1,
     brcs: ['BRC-100', 'BRC-29', 'BRC-73', 'BRC-116'],
     repositoryUrl: 'https://github.com/p2ppsr/PaperTrade',
     supportUrl: 'https://usercom.babbage.systems/',
-    serverIdentityKey: serverPublicKey,
+    serverIdentityKey: merchant,
     trustModel: 'The user keeps wallet custody. PaperTrade stores publication files and accounting state, while wallets approve authentication, page payments, funding payments, and payout receipt.',
     groupPermissions: {
-      description: 'Read, publish, and receive PaperTrade payouts.',
+      description: 'Check which pages you can read and connect securely to PaperTrade. Any purchase is reviewed separately in your wallet.',
       protocolPermissions: [
         {
           protocolID: [2, 'server hmac'],
           counterparty: 'self',
-          description: 'Authenticate PaperTrade server challenges.'
+          description: 'Check that the PaperTrade connection is genuine.'
         },
         {
           protocolID: [1, 'identity key retrieval'],
-          description: 'Use your identity key for BRC100 login.'
+          description: 'Recognize your wallet and the pages you have already unlocked.'
         },
-        {
-          protocolID: [2, 'auth message signature'],
-          counterparty: serverPublicKey ?? 'self',
-          description: 'Sign in to PaperTrade and verify server responses.'
-        },
-        {
-          protocolID: [2, '3241645161d8'],
-          counterparty: 'self',
-          description: 'Receive author payouts.'
-        },
-        {
-          protocolID: [1, 'action label papertrade'],
-          description: 'Label PaperTrade wallet actions.'
-        },
-        {
-          protocolID: [1, 'identity resolution'],
-          description: 'Show readable identity cards.'
-        }
+        ...(merchant == null
+          ? []
+          : [
+              {
+                protocolID: [2, 'papertrade reader access'],
+                counterparty: merchant,
+                description: 'Check your reading access with PaperTrade.'
+              },
+              {
+                protocolID: [2, 'auth message signature'],
+                counterparty: merchant,
+                description: 'Connect securely to PaperTrade.'
+              },
+              {
+                protocolID: [2, '3241645161d8'],
+                counterparty: merchant,
+                description: 'Prepare the destination for a page purchase you review separately.'
+              }
+            ])
       ],
-      spendingAuthorization: {
-        amount: 100000,
-        duration: 2592000,
-        description: 'Pay for pages and funding.'
-      },
-      basketAccess: [
-        {
-          basket: 'papertrade-payouts',
-          description: 'Track received payouts.'
-        }
-      ],
+      basketAccess: [],
       certificateAccess: []
     },
-    counterpartyPermissions: {
-      description: 'Trust the PaperTrade server for direct payout flows.',
-      protocols: [
-        {
-          protocolName: 'auth message signature',
-          description: 'Authenticate server requests.'
-        },
-        {
-          protocolName: '3241645161d8',
-          description: 'Receive BRC29 payouts.'
-        },
-        {
-          protocolName: 'wallet payment',
-          description: 'Internalize payout outputs.'
-        }
-      ]
-    },
     counterpartyTrust: {
-      server: serverPublicKey,
+      server: merchant,
       description: 'PaperTrade server wallet receives reader payments, creates payout transactions, and signs authenticated server responses.'
     }
   }
@@ -283,8 +260,7 @@ export function walletManifest (serverPublicKey: string, appearance?: Appearance
 
 function legacyBabbageManifest (metanet: Record<string, unknown>): Record<string, unknown> {
   return {
-    groupPermissions: metanet.groupPermissions,
-    counterpartyPermissions: metanet.counterpartyPermissions
+    groupPermissions: metanet.groupPermissions
   }
 }
 

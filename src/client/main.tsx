@@ -1,8 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { AuthFetch, Utils, WalletClient } from '@bsv/sdk'
-import { IdentityCard } from '@bsv/identity-react'
+import { AuthFetch, Hash, Utils, type WalletClient } from '@bsv/sdk'
 import { Activity, BookOpen, Check, ExternalLink, FileText, Github, HelpCircle, Home, Image, Info, Library, MessageCircle, Monitor, Palette, Pause, Play, RefreshCw, Search, Settings, Share2, SlidersHorizontal, Smartphone, Square, Upload, User, Volume2, X } from 'lucide-react'
 import './styles.css'
 import {
@@ -34,6 +33,20 @@ import {
   type ReaderSpeechPreferences
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
+import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, type ReaderChain } from './readerNetwork'
+import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerAuthFetch, readerCheckout, ReaderPaymentDeclinedError, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
+import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
+import { ReaderWalletClient } from './readerWalletClient'
+import {
+  clearReaderPayment, matchingReaderIntent, matchingReaderPayment, readerPaymentDerivation, readerPaymentHeader, readReaderPayment,
+  reserveReaderPayment, saveReaderPayment, type ReaderPaymentScope, type SavedReaderPayment
+} from './readerPaymentJournal'
+import { READER_ACCESS_VERSION } from '../shared/readerAccess'
+
+const IdentityCard = lazy(async () => {
+  const library = await import('@bsv/identity-react')
+  return { default: library.IdentityCard }
+})
 
 type WalletSubstrate = 'auto' | 'json-api' | 'secure-json-api' | 'react-native' | 'Cicada' | 'XDM' | 'window.CWI'
 
@@ -176,8 +189,20 @@ const PAPERTRADE_GITHUB_URL = 'https://github.com/p2ppsr/PaperTrade'
 let activeWalletRequestContext: Record<string, unknown> = {}
 let activeWalletRequestContextToken = 0
 let cachedWalletSubstrate: WalletSubstrate | null = null
-let cachedWallet: WalletClient | null = null
+const responsiveWallets = new WeakSet<WalletClient>()
+let cachedWallet: ReaderWalletClient | null = null
 let cachedAuthFetch: AuthFetch | null = null
+
+function clearReaderConnections (): void {
+  clearReaderVisit()
+  clearReaderSession()
+}
+
+window.addEventListener(WALLET_CONTEXT_CHANGED, clearReaderConnections)
+window.addEventListener('pagehide', clearReaderConnections)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && hasEmbeddedWalletBridge()) clearReaderConnections()
+})
 interface ReaderPageImage {
   src: string
   revokeOnEvict: boolean
@@ -245,16 +270,17 @@ function resetWalletClients (reason: string): void {
   cachedWallet = null
   cachedAuthFetch = null
   cachedWalletSubstrate = null
+  clearReaderConnections()
   activeWalletRequestContext = {}
   activeWalletRequestContextToken += 1
   postTelemetry('wallet.client_reset', 'warn', { context: { reason } })
 }
 
-function getWallet (): WalletClient {
+function getWallet (): ReaderWalletClient {
   const substrate = getWalletSubstrate()
   if (cachedWallet == null || cachedWalletSubstrate !== substrate) {
     cachedWalletSubstrate = substrate
-    cachedWallet = instrumentWalletForTelemetry(new WalletClient(substrate, WALLET_ORIGINATOR))
+    cachedWallet = instrumentWalletForTelemetry(new ReaderWalletClient(substrate, WALLET_ORIGINATOR))
     cachedAuthFetch = null
     postTelemetry('wallet.client_created', 'info', { context: { walletSubstrate: substrate } })
   }
@@ -287,8 +313,8 @@ function summarizeWalletResult (result: unknown): Record<string, unknown> {
   })
 }
 
-function instrumentWalletForTelemetry (wallet: WalletClient): WalletClient {
-  return new Proxy(wallet as unknown as Record<string, unknown>, {
+function instrumentWalletForTelemetry (wallet: ReaderWalletClient): ReaderWalletClient {
+  const instrumented = new Proxy(wallet as unknown as Record<string, unknown>, {
     get (target, property, receiver) {
       const value = Reflect.get(target, property, receiver)
       if (typeof property !== 'string' || typeof value !== 'function' || !TELEMETRIED_WALLET_METHODS.has(property)) return value
@@ -302,8 +328,12 @@ function instrumentWalletForTelemetry (wallet: WalletClient): WalletClient {
           }
         })
         try {
+          if (property === 'createAction' || property === 'signAction') {
+            await assertPaperTradeWalletNetwork(await readPaperTradeServerChain(), wallet)
+          }
           const rawResult = await value.apply(target, args)
           const result = normalizeWalletResult(property, rawResult)
+          if (property === 'getNetwork' || property === 'getPublicKey') responsiveWallets.add(instrumented)
           postTelemetry('wallet.method_finished', 'info', {
             durationMs: performance.now() - startedAt,
             context: {
@@ -327,7 +357,8 @@ function instrumentWalletForTelemetry (wallet: WalletClient): WalletClient {
         }
       }
     }
-  }) as unknown as WalletClient
+  }) as unknown as ReaderWalletClient
+  return instrumented
 }
 
 function hasReactNativeWalletBridge (): boolean {
@@ -341,6 +372,15 @@ function hasWindowCwiWalletBridge (): boolean {
 
 function hasEmbeddedWalletBridge (): boolean {
   return hasReactNativeWalletBridge() || hasWindowCwiWalletBridge()
+}
+
+function usesExternalMacWallet (): boolean {
+  return getWalletSubstrate() === 'auto' && /Macintosh/i.test(window.navigator.userAgent) &&
+    window.navigator.maxTouchPoints < 2
+}
+
+function hasResponsiveWallet (): boolean {
+  return hasEmbeddedWalletBridge() || (cachedWallet != null && responsiveWallets.has(cachedWallet))
 }
 
 function getWalletSubstrate (): WalletSubstrate {
@@ -430,7 +470,18 @@ function isAbortError (err: unknown): boolean {
     : err instanceof Error && err.name === 'AbortError'
 }
 
-async function authFetch (url: string, init?: RequestInit, action = 'complete this wallet request'): Promise<Response> {
+type WalletRequestOptions = RequestInit & {
+  paymentRetryAttempts?: number
+  allowPayments?: boolean
+  expectedIdentityKey?: string
+}
+
+async function authFetch (
+  url: string,
+  init?: WalletRequestOptions,
+  action = 'complete this wallet request',
+  fetchClient = getAuthFetch
+): Promise<Response> {
   const request = async (): Promise<Response> => {
     const startedAt = performance.now()
     const requestUrl = absoluteRequestUrl(url)
@@ -443,7 +494,7 @@ async function authFetch (url: string, init?: RequestInit, action = 'complete th
     activeWalletRequestContextToken = contextToken
     activeWalletRequestContext = { method, url: new URL(requestUrl).pathname, action }
     try {
-      const fetcher = getAuthFetch()
+      const fetcher = fetchClient()
       postSignal('wallet.prompt_shown', {
         surface: 'wallet',
         tags: [`action:${tagValue(action)}`, `method:${method.toLowerCase()}`],
@@ -543,10 +594,6 @@ async function withWalletTelemetryContext<T> (context: Record<string, unknown>, 
   }
 }
 
-async function protectedPageFetch (url: string, signal?: AbortSignal): Promise<Response> {
-  return await authFetch(url, signal == null ? undefined : { signal }, 'load paid page access')
-}
-
 function withFormatJson (url: string): string {
   return `${url}${url.includes('?') ? '&' : '?'}format=json`
 }
@@ -581,9 +628,88 @@ function cachedReaderPageImage (publicationId: string, pageNumber: number): Read
   return image
 }
 
-async function pageFetch (url: string, pageNumber: number, signal?: AbortSignal): Promise<Response> {
-  if (pageNumber === 1) return await fetch(withFormatJson(url), signal == null ? undefined : { signal })
-  return await protectedPageFetch(withFormatJson(url), signal)
+async function pageFetch (
+  url: string,
+  publication: string,
+  pageNumber: number,
+  signal: AbortSignal,
+  bindProfile: (identity: string, scope?: ReaderPaymentScope) => Promise<SavedReaderPayment | undefined>,
+  request: { authorize?: ReturnType<typeof readerCheckout>, recheckIdentity?: boolean, standardWallet?: boolean, retryOriginal?: boolean }
+): Promise<{ response: Response, chain?: ReaderChain }> {
+  const pageUrl = withFormatJson(url)
+  if (pageNumber === 1) return { response: await fetch(pageUrl, { signal }) }
+  const { chain, peerIdentity, readerOrigin, accessVersion } = await readPaperTradeServerNetwork(signal)
+  const { authorize, recheckIdentity, standardWallet, retryOriginal } = request
+  const purchase = authorize != null
+  const currentWallet = getWallet()
+  const origin = window.location.origin
+  const paymentScope = peerIdentity == null ? undefined : { chain, origin, peer: peerIdentity }
+  const readerScope = !purchase && standardWallet !== true && peerIdentity != null && readerOrigin === origin && accessVersion === READER_ACCESS_VERSION
+    ? { chain, peerIdentity, origin, publication }
+    : undefined
+  const observesWalletContext = (window as Window & { metanetWalletContextEvents?: boolean }).metanetWalletContextEvents === true
+  if (readerScope != null && observesWalletContext && recheckIdentity !== true && retryOriginal !== true) {
+    const visit = currentReaderVisit(currentWallet, readerScope)
+    if (visit != null) {
+      await bindProfile(visit.profile, paymentScope)
+      return { chain, response: await fetchReaderVisitPage(pageUrl, visit, signal) }
+    }
+  }
+  if (purchase || retryOriginal === true) await assertPaperTradeWalletNetwork(chain, currentWallet)
+  else await checkReaderNetwork(chain, currentWallet, signal)
+  const { publicKey: identity } = await currentWallet.getPublicKey({ identityKey: true })
+  const original = await bindProfile(identity, paymentScope)
+  signal.throwIfAborted()
+  if (retryOriginal === true) {
+    if (paymentScope == null) {
+      throw new Error('No original payment is ready to retry. Check access with the original wallet.')
+    }
+    const url = absoluteRequestUrl(pageUrl)
+    const scope = {
+      chain, profile: identity, origin, peerIdentity: paymentScope.peer, originator: WALLET_ORIGINATOR
+    }
+    let header = matchingReaderPayment(original, paymentScope)
+    if (header == null) {
+      const intent = matchingReaderIntent(original, paymentScope)
+      if (intent == null) throw new Error('No original payment is ready to retry. Check access with the original wallet.')
+      header = await restoreReaderPaymentHeader(url, currentWallet, scope, intent, signal)
+    }
+    const response = await retryReaderPayment(url, currentWallet, scope, header, signal)
+    return { chain, response }
+  }
+  if (readerScope != null) {
+    const visit = currentReaderVisit(currentWallet, readerScope, identity) ??
+      await startReaderVisit(currentWallet, readerScope, identity, API, WALLET_ORIGINATOR, signal)
+    return { chain, response: await fetchReaderVisitPage(pageUrl, visit, signal) }
+  }
+  const response = await authFetch(purchase ? pageUrl : `${pageUrl}&purchase=check`,
+    { signal, method: purchase ? 'POST' : 'GET', paymentRetryAttempts: 1, allowPayments: purchase, expectedIdentityKey: peerIdentity },
+    purchase ? 'unlock this page' : 'check access to this page',
+    () => {
+      const wallet = currentWallet
+      if (authorize == null) {
+        return readerAccessSession(wallet, { chain, profile: identity, origin: window.location.origin, peerIdentity, originator: WALLET_ORIGINATOR })
+      }
+      const authorizeOnCurrentChain = (create: typeof wallet.createAction): typeof create => {
+        const createPayment = authorize(create)
+        return async (...args: Parameters<typeof create>) => {
+          await assertPaperTradeWalletNetwork(chain, wallet)
+          if ((await wallet.getPublicKey({ identityKey: true })).publicKey !== identity) {
+            throw new Error('Your wallet changed. Check access again.')
+          }
+          return await createPayment(...args)
+        }
+      }
+      return readerAuthFetch(wallet, { profile: identity, originator: WALLET_ORIGINATOR }, authorizeOnCurrentChain, async (input, init) => {
+        signal.throwIfAborted()
+        return await fetch(input, { ...init, signal, redirect: 'error' })
+      })
+    })
+  if (!purchase && response.status !== 401 && peerIdentity != null && response.headers.get('x-bsv-auth-identity-key')?.toLowerCase() !== peerIdentity) {
+    clearReaderSession()
+    throw new Error('PaperTrade could not verify this reader connection. Check access again.')
+  }
+  return { response, chain }
 }
 
 async function responseToPageImage (res: Response, fallbackMessage: string, expectJson = false, signal?: AbortSignal): Promise<ReaderPageImage> {
@@ -739,10 +865,10 @@ function normalizeWalletTransportError (err: unknown): Error {
     lower.includes('reactnativewebview property') ||
     lower.includes('window.cwi')
   if (!isTransportFailure) return err instanceof Error ? err : new Error(raw === '' ? 'Wallet request failed' : raw)
-  if (hasEmbeddedWalletBridge()) {
-    return new Error('Wallet connection needs attention. PaperTrade is open in a wallet browser, but the wallet request did not complete. Sign in, approve any pending wallet prompts, and retry.')
+  if (hasResponsiveWallet()) {
+    return new Error('The wallet connection was interrupted. Finish any open wallet request, then check access again.')
   }
-  return new Error('BRC100 wallet setup is needed to continue. Open PaperTrade in Metanet Explorer, BSV Browser, or another compatible BRC100 wallet browser.')
+  return new Error('PaperTrade couldn’t connect to a wallet. Open your wallet or check your browser connection, then try again.')
 }
 
 function usercomRuntime (): UsercomRuntime {
@@ -799,7 +925,8 @@ function friendlyErrorMessage (err: unknown, fallback: string): string {
 
 function isWalletHelpMessage (message: string): boolean {
   const lower = message.toLowerCase()
-  return lower.includes('wallet connection needs attention') ||
+  return lower.includes('wallet connection') ||
+    lower.includes('connect to a wallet') ||
     lower.includes('wallet request timed out') ||
     lower.includes('wallet setup is needed') ||
     lower.includes('no wallet available') ||
@@ -854,11 +981,16 @@ function platformWalletOptions (): WalletOption[] {
   return desktopOptions
 }
 
-function WalletHelp ({ message, freePageUrl }: { message: string, freePageUrl?: string }): JSX.Element | null {
+function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet }: {
+  message: string
+  freePageUrl?: string
+  inline?: boolean
+  onUseStandardWallet?: () => void
+}): JSX.Element | null {
   const [dismissed, setDismissed] = useState(false)
   useEffect(() => { setDismissed(false) }, [message])
-  if (!isWalletHelpMessage(message)) return null
-  if (dismissed) {
+  if (!inline && !isWalletHelpMessage(message)) return null
+  if (!inline && dismissed) {
     return (
       <button className='button wallet-reopen' type='button' onClick={() => setDismissed(false)}>
         <Smartphone size={18} /> Wallet help
@@ -866,34 +998,61 @@ function WalletHelp ({ message, freePageUrl }: { message: string, freePageUrl?: 
     )
   }
   const options = platformWalletOptions()
-  const hasWallet = hasEmbeddedWalletBridge()
+  const hasWallet = hasResponsiveWallet()
+  const externalMac = !hasWallet && usesExternalMacWallet()
+  const macSetup = externalMac && (
+    <>
+      <p>Allow PaperTrade to connect to apps on your Mac if the browser asks. If you previously blocked it, allow local network access for this site in your browser’s site settings.</p>
+      <p>In Metanet Client, choose <strong>Connect browser apps securely…</strong> from the app menu, then come back and select <strong>Check access</strong>.</p>
+    </>
+  )
+  const walletOptions = !hasWallet && (
+    <div className='wallet-options'>
+      {options.map(option => (
+        <a className='wallet-option' href={option.href} target='_blank' rel='noreferrer' key={option.label}>
+          {option.icon === 'phone' ? <Smartphone size={20} /> : <Monitor size={20} />}
+          <span>
+            <strong>{option.label}</strong>
+            <small>{option.description}</small>
+          </span>
+          <ExternalLink size={16} />
+        </a>
+      ))}
+    </div>
+  )
+  if (inline) {
+    return (
+      <details className='page-text'>
+        <summary>Wallet help</summary>
+        <p>
+          {hasWallet
+            ? 'Sign in with the wallet profile you used for this page. If the wallet shows a request, review it there.'
+            : 'Open PaperTrade in a compatible wallet browser to check your page access.'}
+        </p>
+        {macSetup}
+        {walletOptions}
+        {onUseStandardWallet != null && (
+          <button className='button secondary' type='button' onClick={onUseStandardWallet}>Use standard wallet connection</button>
+        )}
+        {freePageUrl != null && <Link className='button secondary' to={freePageUrl}><BookOpen size={18} /> Read page 1 free</Link>}
+      </details>
+    )
+  }
   return (
     <div className='wallet-popover-backdrop' role='presentation'>
       <section className='wallet-help' role='dialog' aria-label='Wallet help'>
         <button className='wallet-close' type='button' onClick={() => setDismissed(true)}>Close</button>
         <div className='wallet-help-copy'>
           <span className='step-label'>{hasWallet ? 'Wallet connected' : 'Wallet needed'}</span>
-          <h2>{hasWallet ? 'Approve this wallet request' : 'Continue with a BRC100 wallet'}</h2>
+          <h2>{hasWallet ? 'Check your wallet' : 'Connect your wallet'}</h2>
           <p>
             {hasWallet
-              ? 'PaperTrade is open in a compatible wallet browser. Sign in if needed, approve any pending wallet prompt, then retry this page.'
-              : 'You have reached a wallet-protected step. Install a compatible wallet browser, open PaperTrade there, and return to this page to continue.'}
+              ? 'Finish any open request in your wallet, then check access again.'
+              : 'Open your wallet and allow your browser to connect. If you need a wallet, choose one below.'}
           </p>
         </div>
-        {!hasWallet && (
-          <div className='wallet-options'>
-            {options.map(option => (
-              <a className='wallet-option' href={option.href} target='_blank' rel='noreferrer' key={option.label}>
-                {option.icon === 'phone' ? <Smartphone size={20} /> : <Monitor size={20} />}
-                <span>
-                  <strong>{option.label}</strong>
-                  <small>{option.description}</small>
-                </span>
-                <ExternalLink size={16} />
-              </a>
-            ))}
-          </div>
-        )}
+        {macSetup}
+        {walletOptions}
         <div className='wallet-actions'>
           {freePageUrl != null && <Link className='button secondary' to={freePageUrl}><BookOpen size={18} /> Read page 1 free</Link>}
           <button type='button' onClick={() => window.location.reload()}><RefreshCw size={18} /> Retry</button>
@@ -930,7 +1089,9 @@ function IdentityPill ({ identityKey, label }: { identityKey?: string | null, la
   if (!renderCard) return <span className='identity-fallback'>{label ?? shortKey(identityKey)}</span>
   return (
     <div className='identity-card-wrap' title={label ?? shortKey(identityKey)}>
-      <IdentityCard identityKey={identityKey} />
+      <Suspense fallback={<span className='identity-fallback'>{label ?? shortKey(identityKey)}</span>}>
+        <IdentityCard identityKey={identityKey} />
+      </Suspense>
     </div>
   )
 }
@@ -1423,12 +1584,18 @@ function ReaderSettings (): JSX.Element {
   )
 }
 
-function Reader ({ status }: { status: Status | null }): JSX.Element {
+function Reader (): JSX.Element {
   const { id = '', pageNumber = '1' } = useParams()
   const currentPage = Number(pageNumber)
   const [imageUrl, setImageUrl] = useState<string | null>(null)
   const [message, setMessage] = useState('Loading page...')
   const [isLoading, setIsLoading] = useState(true)
+  const [quotedPrice, setQuotedPrice] = useState<{ sats: number, chain: ReaderChain } | null>(null)
+  const [paymentApproved, setPaymentApproved] = useState(false)
+  const [paymentUnconfirmed, setPaymentUnconfirmed] = useState(false)
+  const [canRetryPayment, setCanRetryPayment] = useState(false)
+  const [readOnlyWalletHelp, setReadOnlyWalletHelp] = useState(false)
+  const readerRequest = useRef<AbortController | null>(null)
   const [pageText, setPageText] = useState('')
   const [speechState, setSpeechState] = useState<'idle' | 'speaking' | 'paused'>('idle')
   const [speechMessage, setSpeechMessage] = useState('')
@@ -1496,6 +1663,10 @@ function Reader ({ status }: { status: Status | null }): JSX.Element {
     if (speechSupported) window.speechSynthesis.cancel()
   }, [speechSupported])
 
+  useEffect(() => () => {
+    if (currentPage > 1 && imageUrl?.startsWith('blob:') === true) URL.revokeObjectURL(imageUrl)
+  }, [currentPage, imageUrl])
+
   useEffect(() => {
     const pageKey = `${id}:${currentPage}`
     if (!preferences.autoRead || pageText === '' || isLoading || lastAutoReadPage.current === pageKey) return
@@ -1511,22 +1682,74 @@ function Reader ({ status }: { status: Status | null }): JSX.Element {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
   }, [id, currentPage])
 
-  useEffect(() => {
-    let live = true
+  const loadPage = useCallback(async (options: { purchasePrice?: number, recheckIdentity?: boolean, standardWallet?: boolean, retryOriginal?: boolean } = {}): Promise<void> => {
+    const { purchasePrice, recheckIdentity, standardWallet, retryOriginal } = options
+    const buying = purchasePrice != null
+    if (readerRequest.current != null) return
     const controller = new AbortController()
-    let walletWaitTimer: number | undefined
-    const clearWalletWaitTimer = (): void => {
-      if (walletWaitTimer != null) {
-        window.clearTimeout(walletWaitTimer)
-        walletWaitTimer = undefined
+    readerRequest.current = controller
+    const { signal } = controller
+    const pendingPrefix = `papertrade.pendingPagePayment:${id}:${currentPage}:`
+    let pendingKey: string | undefined
+    let paymentScope: ReaderPaymentScope | undefined
+    let savedPayment: SavedReaderPayment | undefined
+    const bindProfile = async (identity: string, scope?: ReaderPaymentScope): Promise<SavedReaderPayment | undefined> => {
+      pendingKey = pendingPrefix + Utils.toHex(Hash.sha256(Utils.toArray(identity, 'hex')))
+      paymentScope = scope
+      savedPayment = await readReaderPayment(pendingKey).catch(() => undefined)
+      return savedPayment
+    }
+    const canRecoverOriginal = (): boolean => paymentScope != null &&
+      (matchingReaderPayment(savedPayment, paymentScope) != null || matchingReaderIntent(savedPayment, paymentScope) != null)
+    const paymentPending = (): boolean => {
+      if (savedPayment != null) return true
+      try {
+        const storage = window.localStorage
+        return pendingKey == null
+          ? Object.keys(storage).some(key => key.startsWith(pendingPrefix))
+          : storage.getItem(pendingKey) != null
+      } catch { return false }
+    }
+    const clearPaymentPending = async (): Promise<void> => {
+      if (pendingKey != null) {
+        if (savedPayment != null) await clearReaderPayment(pendingKey, savedPayment.id).catch(() => {})
+        savedPayment = undefined
+        try { window.localStorage.removeItem(pendingKey) } catch {}
       }
     }
-    const renderImage = (image: ReaderPageImage, cacheHit: boolean): void => {
-      clearWalletWaitTimer()
+    const authorizedCheckout = purchasePrice == null
+      ? undefined
+      : readerCheckout(purchasePrice, currentPage, signal, async recipient => {
+        if (pendingKey == null || paymentScope == null || readerPaymentDerivation(recipient, paymentScope.peer) == null) {
+          throw new Error('PaperTrade could not confirm the payment recipient. Nothing was sent.')
+        }
+        if (paymentPending()) throw new Error('Check access for the original payment.')
+        try {
+          savedPayment = await reserveReaderPayment(pendingKey, paymentScope)
+        } catch {
+          savedPayment = await readReaderPayment(pendingKey).catch(() => undefined)
+          throw new Error(savedPayment == null ? 'This device could not save the purchase. Nothing was sent.' : 'Check access for the original payment.')
+        }
+        try { window.localStorage.setItem(pendingKey, '1') } catch {}
+        return savedPayment.id
+      }, clearPaymentPending, () => setPaymentApproved(true), async (recipient, tx) => {
+        if (pendingKey == null || paymentScope == null || savedPayment == null) return
+        const header = readerPaymentHeader(recipient, tx, paymentScope.peer)
+        if (header != null) {
+          try {
+            await saveReaderPayment(pendingKey, savedPayment.id, header)
+            savedPayment = { ...savedPayment, header }
+          } catch {}
+        }
+      })
+    const renderImage = async (image: ReaderPageImage, cacheHit: boolean): Promise<void> => {
+      if (image.accessMode === 'owned' || image.accessMode === 'paid') await clearPaymentPending()
+      signal.throwIfAborted()
       setImageUrl(image.src)
       setPageText(image.text)
       setMessage('')
-      setIsLoading(false)
+      setPaymentApproved(false)
+      setPaymentUnconfirmed(false)
       const event = buildReaderPageLoadedTelemetry({
         publicationId: id,
         pageNumber: currentPage,
@@ -1541,53 +1764,139 @@ function Reader ({ status }: { status: Status | null }): JSX.Element {
         )
       }
     }
+
     setImageUrl(null)
     stopSpeech()
     setPageText('')
     setSpeechMessage('')
-    setMessage(currentPage > 1 ? 'Unlocking page...' : 'Loading page...')
+    setQuotedPrice(null)
+    setPaymentApproved(false)
+    setPaymentUnconfirmed(false)
+    setCanRetryPayment(false)
+    setReadOnlyWalletHelp(false)
+    setMessage(currentPage === 1 ? 'Loading page…' : buying ? 'Waiting for your wallet…' : retryOriginal === true ? 'Checking the original payment…' : 'Checking access…')
     setIsLoading(true)
-    const cachedImage = cachedReaderPageImage(id, currentPage)
-    if (cachedImage != null) {
-      renderImage(cachedImage, true)
-      return () => {
-        live = false
-        clearWalletWaitTimer()
+    try {
+      if (currentPage > 1 && usesExternalMacWallet() && !hasResponsiveWallet() && recheckIdentity !== true && standardWallet !== true) {
+        setMessage('Check access with your wallet. Checking is free.')
+        return
+      }
+      if (recheckIdentity === true && usesExternalMacWallet()) await getWallet().connectDesktopWallet(signal)
+      const cachedImage = currentPage === 1 ? cachedReaderPageImage(id, currentPage) : undefined
+      if (cachedImage != null) {
+        await renderImage(cachedImage, true)
+        return
+      }
+      if (currentPage > 1) {
+        const event = buildPaidPageAccessStartedTelemetry(id, currentPage)
+        postSignal(event.name, usercomMetadata(event))
+      }
+      const { response: res, chain } = await pageFetch(`${API}/publications/${id}/pages/${currentPage}`, id, currentPage, signal, bindProfile, {
+        authorize: authorizedCheckout,
+        recheckIdentity,
+        standardWallet,
+        retryOriginal
+      })
+      signal.throwIfAborted()
+      if (!buying && currentPage > 1 && res.status === 409) {
+        const locked = await res.clone().json().catch(() => null)
+        if (locked?.code === 'PAGE_LOCKED') {
+          signal.throwIfAborted()
+          const pending = paymentPending()
+          const price: unknown = locked.priceSats
+          setPaymentUnconfirmed(pending)
+          setCanRetryPayment(canRecoverOriginal())
+          setMessage(pending ? 'We couldn’t confirm access yet.' : 'This page is locked.')
+          if (!pending && chain != null && typeof price === 'number' && Number.isSafeInteger(price) && price > 0) setQuotedPrice({ sats: price, chain })
+          return
+        }
+      }
+      if (currentPage > 1) setMessage('Loading rendered page…')
+      const image = await responseToPageImage(res, 'Page request failed', currentPage > 1, signal)
+      signal.throwIfAborted()
+      if (currentPage === 1) rememberReaderPageImage(id, currentPage, image)
+      await renderImage(image, false)
+    } catch (err) {
+      if (signal.aborted || (!buying && isAbortError(err))) return
+      setPaymentApproved(false)
+      if (err instanceof ReaderPaymentDeclinedError) {
+        setMessage(err.message)
+        return
+      }
+      const pending = currentPage > 1 && paymentPending()
+      setPaymentUnconfirmed(pending)
+      setCanRetryPayment(canRecoverOriginal())
+      if (err instanceof Error && err.message === 'Timed out waiting for authenticated response.') {
+        setReadOnlyWalletHelp(!pending)
+        setMessage(pending
+          ? 'We couldn’t confirm access yet. Check the original payment before paying again.'
+          : 'The wallet took too long to respond. Finish any open wallet request, then check access again.')
+        postSignal('reader.paid_page_failed', usercomMetadata({ name: 'reader.paid_page_failed', surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, reason: 'wallet_response_timeout' } }))
+        return
+      }
+      const profileSwitch = currentPage > 1 && !buying && readerWalletIsSwitchingProfiles(err)
+      const nextMessage = profileSwitch
+        ? 'Your wallet is getting ready. Checking access is free.'
+        : friendlyErrorMessage(err, 'Unable to load page')
+      const declined = !buying && readerAccessWasDeclined(err)
+      const helpInline = currentPage > 1 && (declined || isWalletHelpMessage(nextMessage))
+      setReadOnlyWalletHelp(helpInline)
+      if (helpInline) {
+        setMessage(declined
+          ? 'Reading access was declined. You can check again for free.'
+          : pending
+            ? 'We couldn’t confirm access yet.'
+            : 'We couldn’t check access. Try again when your wallet is ready. Checking is free.')
+      } else {
+        setMessage(profileSwitch || !pending ? nextMessage : 'We couldn’t confirm access yet.')
+      }
+      const eventName = currentPage === 1 ? 'reader.first_page_failed' : 'reader.paid_page_failed'
+      postSignal(eventName, usercomMetadata({ name: eventName, surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, message: nextMessage } }))
+    } finally {
+      if (readerRequest.current === controller) {
+        readerRequest.current = null
+        if (!signal.aborted) setIsLoading(false)
       }
     }
-    if (currentPage > 1) {
-      const event = buildPaidPageAccessStartedTelemetry(id, currentPage)
-      postSignal(event.name, usercomMetadata(event))
-      walletWaitTimer = window.setTimeout(() => {
-        if (live) setMessage('Unlocking page...')
-      }, 3000)
-    }
-    void pageFetch(`${API}/publications/${id}/pages/${currentPage}`, currentPage, controller.signal)
-      .then(async res => {
-        clearWalletWaitTimer()
-        if (live && currentPage > 1) setMessage('Loading rendered page...')
-        return await responseToPageImage(res, 'Page request failed', currentPage > 1, controller.signal)
-      })
-      .then(image => {
-        if (!live) return
-        rememberReaderPageImage(id, currentPage, image)
-        renderImage(image, false)
-      })
-      .catch(err => {
-        if (!live || isAbortError(err)) return
-        clearWalletWaitTimer()
-        const nextMessage = friendlyErrorMessage(err, 'Unable to load page')
-        setMessage(nextMessage)
-        setIsLoading(false)
-        const eventName = currentPage === 1 ? 'reader.first_page_failed' : 'reader.paid_page_failed'
-        postSignal(eventName, usercomMetadata({ name: eventName, surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, message: nextMessage } }))
-      })
-    return () => {
-      live = false
-      controller.abort()
-      clearWalletWaitTimer()
-    }
   }, [id, currentPage, stopSpeech])
+
+  useEffect(() => {
+    void loadPage()
+    return () => { readerRequest.current?.abort(); readerRequest.current = null }
+  }, [loadPage])
+
+  useEffect(() => {
+    if (currentPage <= 1) return
+    const walletChanged = (): void => {
+      readerRequest.current?.abort()
+      readerRequest.current = null
+      stopSpeech()
+      setImageUrl(null)
+      setPageText('')
+      setSpeechMessage('')
+      setQuotedPrice(null)
+      setPaymentApproved(false)
+      setPaymentUnconfirmed(false)
+      setReadOnlyWalletHelp(false)
+      setIsLoading(false)
+      setMessage('Check access to continue with your current wallet.')
+    }
+    window.addEventListener(WALLET_CONTEXT_CHANGED, walletChanged)
+    // Switching to the separate Desktop wallet to respond to a prompt is part
+    // of the journey. Native profile changes still invalidate the reader.
+    const hidden = (): void => {
+      if (document.visibilityState === 'hidden' && hasEmbeddedWalletBridge()) walletChanged()
+    }
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      window.removeEventListener(WALLET_CONTEXT_CHANGED, walletChanged)
+      document.removeEventListener('visibilitychange', hidden)
+    }
+  }, [currentPage, stopSpeech])
+
+  const showAccessCheck = currentPage > 1 && imageUrl == null
+  const readerStatus = paymentApproved ? 'Payment approved. Checking page access…' : message
+  const showStatus = readerStatus !== '' && (paymentApproved || readOnlyWalletHelp || !isWalletHelpMessage(readerStatus))
 
   return (
     <section className='reader'>
@@ -1596,16 +1905,59 @@ function Reader ({ status }: { status: Status | null }): JSX.Element {
         <span>Page {currentPage}</span>
         <button type='button' disabled={isLoading} onClick={() => { void navigate(`/read/${id}/${currentPage + 1}`) }}>Next</button>
       </div>
-      <div className='audio-toolbar' aria-label='Audio reader controls'>
-        <button type='button' disabled={isLoading || pageText === '' || speechState === 'speaking'} onClick={speakPage}><Play size={18} /> Read aloud</button>
-        {speechState === 'speaking' && <button type='button' className='secondary' onClick={() => { window.speechSynthesis.pause(); setSpeechState('paused') }}><Pause size={18} /> Pause</button>}
-        {speechState === 'paused' && <button type='button' className='secondary' onClick={() => { window.speechSynthesis.resume(); setSpeechState('speaking') }}><Play size={18} /> Resume</button>}
-        <button type='button' className='secondary' disabled={speechState === 'idle'} onClick={stopSpeech}><Square size={16} /> Stop</button>
-        <Link to='/settings'><Settings size={18} /> Audio settings</Link>
-      </div>
+      {imageUrl != null && (
+        <div className='audio-toolbar' aria-label='Audio reader controls'>
+          <button type='button' disabled={isLoading || pageText === '' || speechState === 'speaking'} onClick={speakPage}><Play size={18} /> Read aloud</button>
+          {speechState === 'speaking' && <button type='button' className='secondary' onClick={() => { window.speechSynthesis.pause(); setSpeechState('paused') }}><Pause size={18} /> Pause</button>}
+          {speechState === 'paused' && <button type='button' className='secondary' onClick={() => { window.speechSynthesis.resume(); setSpeechState('speaking') }}><Play size={18} /> Resume</button>}
+          <button type='button' className='secondary' disabled={speechState === 'idle'} onClick={stopSpeech}><Square size={16} /> Stop</button>
+          <Link to='/settings'><Settings size={18} /> Audio settings</Link>
+        </div>
+      )}
       {speechMessage !== '' && <p className='empty' role='status'>{speechMessage}</p>}
-      {message !== '' && !isWalletHelpMessage(message) && <p className='empty'>{message}</p>}
-      <WalletHelp message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined} />
+      {!showAccessCheck && showStatus && <p className='empty' role='status'>{readerStatus}</p>}
+      {showAccessCheck && (
+        <div className='reader-access'>
+          {showStatus && <p role='status'>{readerStatus}</p>}
+          {quotedPrice != null && (
+            <p>Page price {quotedPrice.sats.toLocaleString()} {quotedPrice.chain === 'main' ? 'sats' : 'test sats'}. Review the total in your wallet before paying.</p>
+          )}
+          <div className='reader-controls'>
+            <button
+              className={quotedPrice == null ? 'button' : 'button secondary'} type='button' disabled={isLoading}
+              onClick={() => { void loadPage({ recheckIdentity: true }) }}
+            >
+              Check access
+            </button>
+            {!isLoading && quotedPrice != null && (
+              <button
+                className='button' type='button'
+                onClick={() => { void loadPage({ purchasePrice: quotedPrice.sats }) }}
+              >
+                Review purchase
+              </button>
+            )}
+            {!isLoading && canRetryPayment && (
+              <button className='button' type='button' onClick={() => { void loadPage({ retryOriginal: true }) }}>
+                Retry original delivery
+              </button>
+            )}
+          </div>
+          {paymentUnconfirmed && (
+            <p>
+              {canRetryPayment
+                ? 'Retrying delivery uses the saved payment. You won’t pay again.'
+                : 'Check the original payment in your wallet activity before paying again.'}
+            </p>
+          )}
+        </div>
+      )}
+      <WalletHelp
+        message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined}
+        inline={readOnlyWalletHelp} onUseStandardWallet={readOnlyWalletHelp && !isLoading
+          ? () => { void loadPage({ standardWallet: true }) }
+          : undefined}
+      />
       {imageUrl != null && <img className='page-image' src={imageUrl} alt={`Rendered page ${currentPage}`} />}
       {pageText !== '' && <details className='page-text'><summary>Accessible page text</summary><p>{pageText}</p></details>}
     </section>
@@ -2574,7 +2926,7 @@ function AppRoutes ({ status, refresh }: { status: Status | null, refresh: () =>
       <Routes>
         <Route path='/' element={<Newsstand status={status} />} />
         <Route path='/publication/:id' element={<PublicationDetail status={status} />} />
-        <Route path='/read/:id/:pageNumber' element={<Reader status={status} />} />
+        <Route path='/read/:id/:pageNumber' element={<Reader />} />
         <Route path='/settings' element={<ReaderSettings />} />
         <Route path='/author' element={<Author status={status} />} />
         <Route path='/author/read/:id/:pageNumber' element={<AuthorPreview />} />

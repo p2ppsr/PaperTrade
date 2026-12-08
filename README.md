@@ -37,6 +37,22 @@ Open the live server and read page 1 of any public-domain work:
 Paid pages require a compatible BRC100 wallet browser or wallet bridge. The app
 links to wallet setup from protected flows when one is not available.
 
+PaperTrade checks whether your wallet already has access when you open a paid
+page. **Check access** retries the free lookup after a wallet restart or a lost
+response. **Review purchase** opens the wallet so you can see the total and any
+fees before approving. PaperTrade lists the page price separately. If access
+is still unconfirmed after paying, look for the original payment in your wallet
+activity before checking again. When the wallet approves payment, PaperTrade
+shows when a free wallet check may still be needed to finish. A compatible
+wallet can offer a single free reading-access decision for the visit. The
+BRC-73 group served at `/manifest.json` declares only reader identity, the
+PaperTrade merchant's authentication and reader proof, and the public-key
+derivation needed to prepare a payment. Spending, publishing, and payouts use
+their own permissions. The wallet shows the purchase separately and can
+decline it without charging. Reading more pages in the same publication can
+reuse the connection while the wallet profile and network match. Wallet help
+offers the standard connection for wallets that need it.
+
 Use **Reader settings** to choose a device voice and reading speed, or enable
 automatic read-aloud whenever a page opens. PaperTrade extracts embedded PDF
 text and falls back to OCR for scanned/image-only pages. Speech uses the

@@ -141,6 +141,7 @@ const paid=await fetch(base+`/api/publications/${id}/pages/2`,{signal:AbortSigna
 if(paid.status!==401)throw Error('anonymous paid page did not reject');
 const {AuthFetch,PrivateKey,ProtoWallet}=await import('@bsv/sdk');
 const wallet=new ProtoWallet(PrivateKey.fromRandom());let challenge=false,spendBlocked=false;
+wallet.abortAction=async()=>{throw Error('The smoke test never reserves a payment');};
 wallet.createAction=async args=>{
   if(args.outputs?.length!==1||args.outputs[0].satoshis!==status.pricePerPageSats)throw Error('Unexpected payment amount');
   spendBlocked=true;throw Error('TEST_PAYMENT_DISABLED');

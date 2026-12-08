@@ -1,24 +1,25 @@
 ARG NODE_IMAGE=node:24.22.1-trixie-slim@sha256:43b9ba1142b8dcf33fa8f922ca1be85714adc444e0586c7cf7726daaeabc1bea
-FROM ${NODE_IMAGE}
+FROM ${NODE_IMAGE} AS node
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 
 LABEL org.opencontainers.image.title="PaperTrade runtime base"
 LABEL org.opencontainers.image.description="Node.js plus PDF/docx/ePub conversion tools for PaperTrade"
 
-ENV NODE_ENV=production
+ENV NODE_ENV=production HOME=/home/ubuntu QT_QPA_PLATFORM=offscreen
 
-RUN apt-get update \
+RUN apt-get -o APT::Update::Error-Mode=any update \
   && apt-get upgrade -y \
   && apt-get install -y --no-install-recommends \
     ca-certificates \
+    fonts-dejavu-core \
+    libstdc++6 \
     poppler-utils \
     tesseract-ocr \
     tesseract-ocr-eng \
     libreoffice-writer \
     calibre \
-  && rm -rf /usr/local/lib/node_modules \
-    /usr/local/bin/npm \
-    /usr/local/bin/npx \
-    /usr/local/bin/corepack \
   && rm -rf /var/lib/apt/lists/*
 
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app
+USER 1000:1000
