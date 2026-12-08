@@ -54,6 +54,8 @@ jobs:
             --file Dockerfile \
             --tag papertrade:security-candidate \
             .
+      - name: Verify the author upload converters as the production user
+        run: scripts/k8s/verify-author-runtime.sh papertrade:security-candidate
       - name: Scan the exact candidate image
         run: |
           set -euo pipefail
