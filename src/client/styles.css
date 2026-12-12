@@ -144,6 +144,8 @@ nav a {
   display: flex;
   gap: 10px;
   min-height: 40px;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 0 10px;
 }
 
@@ -1327,21 +1329,19 @@ h1 {
   }
 
   nav {
-    display: grid;
+    display: flex;
+    flex-wrap: wrap;
     gap: 6px;
-    grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
     width: 100%;
   }
 
   nav a {
-    font-size: 14px;
+    font-size: 0.875rem;
     gap: 6px;
     justify-content: center;
-    min-height: 38px;
-    min-width: 0;
-    overflow: hidden;
-    padding: 0 8px;
-    white-space: nowrap;
+    max-width: 100%;
+    min-height: 44px;
+    padding: 4px 8px;
   }
 
   nav a svg {
@@ -1603,9 +1603,8 @@ h1 {
   }
 
   nav a {
-    font-size: 12px;
     gap: 4px;
-    padding: 0 4px;
+    padding: 4px;
   }
 
   nav a svg {

@@ -1,6 +1,6 @@
 import { HTTPWalletJSON } from '@bsv/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ReaderWalletClient } from './readerWalletClient'
+import { DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
 
 describe('PaperTrade desktop wallet transport', () => {
   const denial = { code: 'ERR_PERMISSION_DENIED', message: 'The user has denied the request for permission.' }
@@ -45,6 +45,33 @@ describe('PaperTrade desktop wallet transport', () => {
     request.abort()
     await expect(connected).rejects.toHaveProperty('name', 'AbortError')
     expect(browserFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('explains a signed-out desktop wallet and checks again only when asked', async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({
+        code: 'WALLET_NOT_AUTHENTICATED', walletReady: false, retryable: true
+      }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ network: 'mainnet' }))
+    const client = new ReaderWalletClient(new HTTPWalletJSON('papertrade.example', 'https://localhost:2121', request), 'papertrade.example')
+    await expect(client.getNetwork({})).rejects.toThrow(/Sign in to Metanet Client.*check access.*free/)
+    expect(request).toHaveBeenCalledOnce()
+    await expect(client.getNetwork({})).resolves.toEqual({ network: 'mainnet' })
+    expect(request.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('https://localhost:2121/getNetwork'))
+  })
+
+  it('keeps an unavailable permissions service distinct from being signed out', async () => {
+    const request: typeof fetch = async () => Response.json({ code: 'NOT_READY' }, { status: 503 })
+    const client = new ReaderWalletClient(new HTTPWalletJSON('papertrade.example', 'https://localhost:2121', request), 'papertrade.example')
+    await expect(client.getNetwork({})).rejects.toThrow(/wait for your wallet.*check access/)
+  })
+
+  it('never interprets a failed payment response as a safe sign-in retry', async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ code: 'WALLET_NOT_AUTHENTICATED' }, { status: 503 }))
+    const bridge = new HTTPWalletJSON('papertrade.example', 'https://localhost:2121', request)
+    const client = new ReaderWalletClient(bridge, 'papertrade.example')
+    await expect(client.createAction({ description: 'Unlock PaperTrade page 2' })).rejects.not.toBeInstanceOf(DesktopWalletUnavailable)
+    expect(request).toHaveBeenCalledOnce()
   })
 
   it.each([

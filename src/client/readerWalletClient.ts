@@ -2,7 +2,17 @@ import { HTTPWalletJSON, WalletClient } from '@bsv/sdk'
 
 const LOCAL_WALLET = 'https://localhost:2121'
 const DESKTOP_CONNECTION_TIMEOUT_MS = 20_000
-const MAX_DENIAL_BODY = 4096
+const MAX_WALLET_ERROR_BODY = 4096
+const READER_ACCESS_REQUESTS = new Set(['getNetwork', 'getHeaderForHeight', 'getPublicKey', 'createSignature']
+  .map(method => `${LOCAL_WALLET}/${method}`))
+
+export class DesktopWalletUnavailable extends Error {
+  constructor (readonly signedOut: boolean) {
+    super(signedOut
+      ? 'Sign in to Metanet Client, then check access for free. If you already paid, use the same profile.'
+      : 'Please wait for your wallet to open, then check access again for free.')
+  }
+}
 
 async function fetchLocalWallet (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   // Explicit loopback addressing still requires the browser's site permission.
@@ -10,9 +20,9 @@ async function fetchLocalWallet (input: RequestInfo | URL, init?: RequestInit): 
   return await fetch(new Request(input, options))
 }
 
-async function isExplicitDesktopDenial (response: Response): Promise<boolean> {
+async function desktopErrorBody (response: Response): Promise<Record<string, unknown> | undefined> {
   const reader = response.clone().body?.getReader()
-  if (reader == null) return false
+  if (reader == null) return
   const decoder = new TextDecoder()
   let body = ''
   let bytes = 0
@@ -21,21 +31,25 @@ async function isExplicitDesktopDenial (response: Response): Promise<boolean> {
       const { done, value } = await reader.read()
       if (done) break
       bytes += value.byteLength
-      if (bytes > MAX_DENIAL_BODY) return false
+      if (bytes > MAX_WALLET_ERROR_BODY) return
       body += decoder.decode(value, { stream: true })
     }
     const result: unknown = JSON.parse(body + decoder.decode())
-    return result != null && typeof result === 'object' &&
-      Object.getOwnPropertyDescriptor(result, 'code')?.value === 'ERR_PERMISSION_DENIED' &&
-      Object.getOwnPropertyDescriptor(result, 'retryable')?.value !== true &&
-      /^(permission denied|the user has denied the request for permission)\.?$/i.test(
-        String(Object.getOwnPropertyDescriptor(result, 'message')?.value ?? '')
-      )
+    if (result != null && typeof result === 'object' && !Array.isArray(result)) return result as Record<string, unknown>
   } catch {
-    return false
+    return undefined
   } finally {
     void reader.cancel().catch(() => {})
   }
+}
+
+async function isExplicitDesktopDenial (response: Response): Promise<boolean> {
+  const body = await desktopErrorBody(response)
+  return body != null && Object.getOwnPropertyDescriptor(body, 'code')?.value === 'ERR_PERMISSION_DENIED' &&
+    Object.getOwnPropertyDescriptor(body, 'retryable')?.value !== true &&
+    /^(permission denied|the user has denied the request for permission)\.?$/i.test(
+      String(Object.getOwnPropertyDescriptor(body, 'message')?.value ?? '')
+    )
 }
 
 export class ReaderWalletClient extends WalletClient {
@@ -73,10 +87,15 @@ export class ReaderWalletClient extends WalletClient {
     const fetchWallet = transport.httpClient
     transport.httpClient = async (input, init) => {
       const response = await fetchWallet(input, init)
-      // The SDK only decodes numeric HTTP wallet error codes. Desktop's own
-      // denial is a string code sent after the wallet rejects createAction.
-      if (input === `${LOCAL_WALLET}/createAction` && init?.method === 'POST' &&
-          response.status === 400 && !response.redirected && await isExplicitDesktopDenial(response)) {
+      // The SDK discards Desktop's string codes. Handle read-only connection
+      // failures separately from a definite refusal to create a payment.
+      if (init?.method !== 'POST' || response.redirected) return response
+      if (response.status === 503 && typeof input === 'string' && READER_ACCESS_REQUESTS.has(input)) {
+        const body = await desktopErrorBody(response)
+        void response.body?.cancel().catch(() => {})
+        throw new DesktopWalletUnavailable(body?.code === 'WALLET_NOT_AUTHENTICATED')
+      }
+      if (input === `${LOCAL_WALLET}/createAction` && response.status === 400 && await isExplicitDesktopDenial(response)) {
         void response.body?.cancel().catch(() => {})
         throw Object.assign(new Error('The user has denied the request for permission.'), { code: 'ERR_PERMISSION_DENIED' })
       }

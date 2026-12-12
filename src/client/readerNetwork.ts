@@ -1,4 +1,5 @@
 import { Hash, Utils, type WalletClient } from '@bsv/sdk'
+import { DesktopWalletUnavailable } from './readerWalletClient'
 
 export type ReaderChain = 'main' | 'test' | 'ttn'
 type NetworkWallet = Pick<WalletClient, 'getNetwork' | 'getHeaderForHeight'>
@@ -81,7 +82,7 @@ export async function assertPaperTradeWalletNetwork (chain: ReaderChain, wallet:
   try {
     header = (await wallet.getHeaderForHeight({ height: TERRA_HEIGHT })).header
   } catch (error) {
-    if (readerWalletIsSwitchingProfiles(error)) throw error
+    if (error instanceof DesktopWalletUnavailable || readerWalletIsSwitchingProfiles(error)) throw error
     throw new Error('Your wallet could not verify Terra Testnet. Check your wallet network before continuing.')
   }
   if (!/^[0-9a-f]{160}$/i.test(header) ||

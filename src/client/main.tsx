@@ -36,7 +36,7 @@ import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, type ReaderChain } from './readerNetwork'
 import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerAuthFetch, readerCheckout, ReaderPaymentDeclinedError, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
-import { ReaderWalletClient } from './readerWalletClient'
+import { DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
 import {
   clearReaderPayment, matchingReaderIntent, matchingReaderPayment, readerPaymentDerivation, readerPaymentHeader, readReaderPayment,
   reserveReaderPayment, saveReaderPayment, type ReaderPaymentScope, type SavedReaderPayment
@@ -345,7 +345,8 @@ function instrumentWalletForTelemetry (wallet: ReaderWalletClient): ReaderWallet
           return result
         } catch (err) {
           const message = err instanceof Error ? err.message : typeof err === 'string' ? err : 'Wallet method failed'
-          postTelemetry('wallet.method_failed', walletFailureSeverity(message, hasEmbeddedWalletBridge()), {
+          const signedOut = err instanceof DesktopWalletUnavailable && err.signedOut
+          postTelemetry('wallet.method_failed', signedOut ? 'info' : walletFailureSeverity(message, hasEmbeddedWalletBridge()), {
             durationMs: performance.now() - startedAt,
             context: {
               ...requestContext,
@@ -1825,6 +1826,17 @@ function Reader (): JSX.Element {
       }
       const pending = currentPage > 1 && paymentPending()
       setPaymentUnconfirmed(pending)
+      if (err instanceof DesktopWalletUnavailable) {
+        clearReaderConnections()
+        setMessage(err.message)
+        postSignal('reader.wallet_unavailable', usercomMetadata({
+          name: 'reader.wallet_unavailable',
+          surface: 'reader',
+          tags: [err.signedOut ? 'status:signed_out' : 'status:unavailable'],
+          context: { publicationId: id, pageNumber: currentPage, pending }
+        }))
+        return
+      }
       setCanRetryPayment(canRecoverOriginal())
       if (err instanceof Error && err.message === 'Timed out waiting for authenticated response.') {
         setReadOnlyWalletHelp(!pending)
@@ -1877,6 +1889,7 @@ function Reader (): JSX.Element {
       setQuotedPrice(null)
       setPaymentApproved(false)
       setPaymentUnconfirmed(false)
+      setCanRetryPayment(false)
       setReadOnlyWalletHelp(false)
       setIsLoading(false)
       setMessage('Check access to continue with your current wallet.')
