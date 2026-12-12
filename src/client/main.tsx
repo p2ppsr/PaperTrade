@@ -4,6 +4,7 @@ import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams
 import { AuthFetch, Hash, Utils, type WalletClient } from '@bsv/sdk'
 import { Activity, BookOpen, Check, ExternalLink, FileText, Github, HelpCircle, Home, Image, Info, Library, MessageCircle, Monitor, Palette, Pause, Play, RefreshCw, Search, Settings, Share2, SlidersHorizontal, Smartphone, Square, Upload, User, Volume2, X } from 'lucide-react'
 import './styles.css'
+import { ReaderAccess } from './ReaderAccessView'
 import {
   buildUsercomFeedback,
   buildUsercomSignal,
@@ -1930,40 +1931,16 @@ function Reader (): JSX.Element {
       {speechMessage !== '' && <p className='empty' role='status'>{speechMessage}</p>}
       {!showAccessCheck && showStatus && <p className='empty' role='status'>{readerStatus}</p>}
       {showAccessCheck && (
-        <div className='reader-access'>
-          {showStatus && <p role='status'>{readerStatus}</p>}
-          {quotedPrice != null && (
-            <p>Page price {quotedPrice.sats.toLocaleString()} {quotedPrice.chain === 'main' ? 'sats' : 'test sats'}. Review the total in your wallet before paying.</p>
-          )}
-          <div className='reader-controls'>
-            <button
-              className={quotedPrice == null ? 'button' : 'button secondary'} type='button' disabled={isLoading}
-              onClick={() => { void loadPage({ recheckIdentity: true }) }}
-            >
-              Check access
-            </button>
-            {!isLoading && quotedPrice != null && (
-              <button
-                className='button' type='button'
-                onClick={() => { void loadPage({ purchasePrice: quotedPrice.sats }) }}
-              >
-                Review purchase
-              </button>
-            )}
-            {!isLoading && canRetryPayment && (
-              <button className='button' type='button' onClick={() => { void loadPage({ retryOriginal: true }) }}>
-                Retry original delivery
-              </button>
-            )}
-          </div>
-          {paymentUnconfirmed && (
-            <p>
-              {canRetryPayment
-                ? 'Retrying delivery uses the saved payment. You won’t pay again.'
-                : 'Check the original payment in your wallet activity before paying again.'}
-            </p>
-          )}
-        </div>
+        <ReaderAccess
+          status={showStatus ? readerStatus : ''}
+          loading={isLoading}
+          quote={quotedPrice}
+          paymentUnconfirmed={paymentUnconfirmed}
+          canRetryPayment={canRetryPayment}
+          checkAccess={() => { void loadPage({ recheckIdentity: true }) }}
+          reviewPurchase={sats => { void loadPage({ purchasePrice: sats }) }}
+          retryOriginal={() => { void loadPage({ retryOriginal: true }) }}
+        />
       )}
       <WalletHelp
         message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined}

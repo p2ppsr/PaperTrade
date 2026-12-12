@@ -475,6 +475,7 @@ h1 {
 
 .reader {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   justify-items: center;
   min-width: 0;
@@ -518,6 +519,8 @@ h1 {
 
 .reader-toolbar {
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   background: var(--pt-text);
   border-radius: 8px;
   color: white;
