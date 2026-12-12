@@ -68,6 +68,19 @@ preflight:
     - "The selected publication has a paid page 2."
 flow:
   steps:
+    - id: signed-out-desktop
+      actor: target-reader
+      action: "With Metanet Client running and signed out, open page 2 in Safari and select Check access. Sign in to the original reader profile and check again."
+      expected:
+        ui:
+          - "The reader sees sign-in guidance and a free Check access action without a raw bridge error, price or purchase control while signed out."
+          - "An already owned page reopens. An unresolved purchase stays protected from another payment."
+        domain:
+          - "Checking access creates no payment, debit or new entitlement. Verify the original receipt if present."
+        telemetry:
+          - "reader.wallet_unavailable records status:signed_out for the signed-out check."
+      timing:
+        thresholdMs: 15000
     - id: missing-wallet-browser
       actor: target-reader
       action: "Open page 2 in a clean browser with no supported wallet substrate."
@@ -120,6 +133,7 @@ flow:
           - "No payment occurs unless the operator explicitly continues under the paid-page purchase ProofRun."
 assertions:
   uiAppearance:
+    - "At 320 and 360 CSS pixels, repeat with enlarged text. Every navigation label must fit and Reader settings must open by tapping its text."
     - "Failure states fit mobile and desktop layouts without clipped wallet-help text or hidden buttons."
     - "Retry, page 1, help, and wallet setup actions remain visible and tappable."
   audienceIntuition:
@@ -154,6 +168,8 @@ telemetry:
       required: true
     - name: reader.paid_page_access_started
       required: true
+    - name: reader.wallet_unavailable
+      required: false
     - name: wallet.prompt_shown
       required: false
     - name: wallet.action_failed
