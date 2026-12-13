@@ -66,7 +66,15 @@ last_image="$runtime_base_image"
 last_digest="$runtime_base_digest"
 last_tag="$runtime_base_tag"
 if [[ "$build_target" == app || "$build_target" == all ]]; then
-  docker build --platform linux/amd64 --pull --file Dockerfile \
+  # Fetch both immutable inputs through the daemon that trusts the registry CA.
+  # BuildKit's forced second pull uses the runner's separate TLS trust store.
+  node_ref="$(sed -n 's/^ARG NODE_IMAGE=//p' Dockerfile)"
+  [[ "$node_ref" =~ ^node:[a-zA-Z0-9._-]+@sha256:[a-f0-9]{64}$ ]] || {
+    echo 'The Node builder must be pinned by digest' >&2; exit 2;
+  }
+  docker pull --platform linux/amd64 "$node_ref"
+  docker build --platform linux/amd64 --file Dockerfile \
+    --build-arg "NODE_IMAGE=$node_ref" \
     --build-arg "RUNTIME_BASE_IMAGE=$runtime_base_image" \
     --build-arg "VITE_APP_VERSION=$source_sha" --tag "${app_repo}:${image_tag}" .
   docker push "${app_repo}:${image_tag}"
