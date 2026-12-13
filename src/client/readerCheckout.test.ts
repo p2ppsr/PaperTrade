@@ -32,13 +32,15 @@ describe('Reader checkout', () => {
     expect(readerWalletIsSwitchingProfiles(new Error('Wallet profile changed before this call started.'))).toBe(true)
     expect(readerWalletIsSwitchingProfiles('Wallet authentication: Your wallet changed. Check access again.')).toBe(true)
     expect(readerWalletIsSwitchingProfiles(new Error('Wallet authentication is unavailable.'))).toBe(false)
+    expect(readerWalletIsSwitchingProfiles(new Error('Your wallet is opening or changing profiles. Wait for it to finish, then try again.'))).toBe(true)
+    expect(readerWalletIsSwitchingProfiles(new Error('Wallet profile changed while this call completed. Check the original operation before retrying.'))).toBe(false)
     expect(readerWalletIsSwitchingProfiles(new Error('Payment response lost.'))).toBe(false)
   })
 
   it('retries only a wallet-startup network rejection and respects cancellation', async () => {
     vi.useFakeTimers()
     try {
-      const transitioning = new Error('Wallet profile is changing. Wait for it to finish before trying again.')
+      const transitioning = new Error('Your wallet is opening or changing profiles. Wait for it to finish, then try again.')
       const getNetwork = vi.fn().mockRejectedValueOnce(transitioning).mockResolvedValue({ network: 'mainnet' })
       const wallet = { getNetwork, getHeaderForHeight: vi.fn() }
       const connected = checkReaderNetwork('main', wallet, new AbortController().signal)
