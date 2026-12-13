@@ -9,7 +9,7 @@ const TERRA_HASH = '000000003aa3d93df736467e9db7386d56d0fd85fbe8f54fe087198c3de5
 
 export function readerWalletIsSwitchingProfiles (error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
-  return /\bwallet (?:profile is changing|profile changed before this call started|changed\. check access again)\b/i.test(message)
+  return /\bwallet (?:is opening or changing profiles|profile is changing|profile changed before this call started|changed\. check access again)\b/i.test(message)
 }
 
 export async function readPaperTradeServerNetwork (signal?: AbortSignal): Promise<{
