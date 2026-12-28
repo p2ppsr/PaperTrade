@@ -64,6 +64,8 @@ spec:
             - secretRef:
                 name: papertrade-secrets
           env:
+            - name: SQL_DATABASE_CA_FILE
+              value: /etc/papertrade/mysql-ca/ca.crt
             - name: S3_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:
@@ -75,6 +77,9 @@ spec:
                   name: papertrade-s3-credentials
                   key: secret-key
           volumeMounts:
+            - name: mysql-ca
+              mountPath: /etc/papertrade/mysql-ca
+              readOnly: true
             - name: papertrade-data
               mountPath: /data/papertrade
           readinessProbe:
@@ -107,6 +112,13 @@ spec:
               cpu: "2"
               memory: 6Gi
       volumes:
+        # Network Ops distributes the public shared MySQL CA in this namespace.
+        - name: mysql-ca
+          configMap:
+            name: papertrade-shared-mysql-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
         - name: papertrade-data
           emptyDir:
             sizeLimit: 10Gi
