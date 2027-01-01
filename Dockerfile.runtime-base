@@ -7,6 +7,20 @@ LABEL org.opencontainers.image.description="Node.js plus PDF/docx/ePub conversio
 
 ENV NODE_ENV=production HOME=/home/ubuntu QT_QPA_PLATFORM=offscreen
 
+# PaperTrade starts Node directly and does not run Canonical's optional Pebble
+# supervisor. Retire that unowned base-image executable rather than carrying
+# its separate Go runtime. Do not remove it if a future image packages it.
+RUN if [ -e /usr/bin/pebble ] || [ -L /usr/bin/pebble ]; then \
+      test -f /usr/bin/pebble && test ! -L /usr/bin/pebble || exit 1; \
+      if dpkg-query -S /usr/bin/pebble >/dev/null 2>&1; then \
+        echo 'Review the packaged Pebble dependency before retiring it' >&2; exit 1; \
+      else \
+        status=$?; test "$status" -eq 1 || exit "$status"; \
+      fi; \
+      rm -- /usr/bin/pebble; \
+    fi \
+  && test ! -e /usr/bin/pebble && test ! -L /usr/bin/pebble
+
 RUN apt-get -o APT::Update::Error-Mode=any update \
   && apt-get upgrade -y \
   && apt-get install -y --no-install-recommends \
