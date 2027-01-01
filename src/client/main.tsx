@@ -34,7 +34,7 @@ import {
   type ReaderSpeechPreferences
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
-import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, type ReaderChain } from './readerNetwork'
+import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, readerWalletNeedsSignIn, type ReaderChain } from './readerNetwork'
 import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerAuthFetch, readerCheckout, ReaderPaymentDeclinedError, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
 import { DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
@@ -1592,6 +1592,7 @@ function Reader (): JSX.Element {
   const [imageUrl, setImageUrl] = useState<string | null>(null)
   const [message, setMessage] = useState('Loading page...')
   const [isLoading, setIsLoading] = useState(true)
+  const [readOnlyAccessCheck, setReadOnlyAccessCheck] = useState(true)
   const [quotedPrice, setQuotedPrice] = useState<{ sats: number, chain: ReaderChain } | null>(null)
   const [paymentApproved, setPaymentApproved] = useState(false)
   const [paymentUnconfirmed, setPaymentUnconfirmed] = useState(false)
@@ -1776,6 +1777,7 @@ function Reader (): JSX.Element {
     setPaymentUnconfirmed(false)
     setCanRetryPayment(false)
     setReadOnlyWalletHelp(false)
+    setReadOnlyAccessCheck(!buying && retryOriginal !== true)
     setMessage(currentPage === 1 ? 'Loading page…' : buying ? 'Waiting for your wallet…' : retryOriginal === true ? 'Checking the original payment…' : 'Checking access…')
     setIsLoading(true)
     try {
@@ -1827,6 +1829,21 @@ function Reader (): JSX.Element {
       }
       const pending = currentPage > 1 && paymentPending()
       setPaymentUnconfirmed(pending)
+      if (readerWalletNeedsSignIn(err)) {
+        clearReaderConnections()
+        setReadOnlyWalletHelp(true)
+        setCanRetryPayment(canRecoverOriginal())
+        setMessage(pending
+          ? 'Sign in with the wallet profile you used for this page, then check access for the original payment. Don’t pay again.'
+          : 'Sign in to your wallet, then return here and check access. Checking is free.')
+        postSignal('reader.wallet_unavailable', usercomMetadata({
+          name: 'reader.wallet_unavailable',
+          surface: 'reader',
+          tags: ['status:signed_out'],
+          context: { publicationId: id, pageNumber: currentPage, pending }
+        }))
+        return
+      }
       if (err instanceof DesktopWalletUnavailable) {
         clearReaderConnections()
         setMessage(err.message)
@@ -1915,7 +1932,7 @@ function Reader (): JSX.Element {
   return (
     <section className='reader'>
       <div className='reader-toolbar'>
-        <button type='button' disabled={isLoading} onClick={() => { void navigate(`/read/${id}/${Math.max(1, currentPage - 1)}`) }}>Previous</button>
+        <button type='button' disabled={isLoading && !readOnlyAccessCheck} onClick={() => { void navigate(`/read/${id}/${Math.max(1, currentPage - 1)}`) }}>Previous</button>
         <span>Page {currentPage}</span>
         <button type='button' disabled={isLoading} onClick={() => { void navigate(`/read/${id}/${currentPage + 1}`) }}>Next</button>
       </div>
@@ -1940,6 +1957,7 @@ function Reader (): JSX.Element {
           checkAccess={() => { void loadPage({ recheckIdentity: true }) }}
           reviewPurchase={sats => { void loadPage({ purchasePrice: sats }) }}
           retryOriginal={() => { void loadPage({ retryOriginal: true }) }}
+          freePageUrl={readOnlyAccessCheck || !isLoading ? `/read/${id}/1` : undefined}
         />
       )}
       <WalletHelp

@@ -1,10 +1,11 @@
 import { createElement, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router-dom'
 import { describe, it, expect, vi } from 'vitest'
 import { ReaderAccess } from './ReaderAccessView'
 
 function render (props: Partial<ComponentProps<typeof ReaderAccess>>): string {
-  return renderToStaticMarkup(createElement(ReaderAccess, {
+  return renderToStaticMarkup(createElement(MemoryRouter, {}, createElement(ReaderAccess, {
     status: 'This page is locked.',
     loading: false,
     quote: { sats: 25, chain: 'ttn' },
@@ -14,10 +15,18 @@ function render (props: Partial<ComponentProps<typeof ReaderAccess>>): string {
     reviewPurchase: vi.fn(),
     retryOriginal: vi.fn(),
     ...props
-  }))
+  })))
 }
 
 describe('reader payment review', () => {
+  it('keeps the free first page available during an access check without offering payment', () => {
+    const html = render({ loading: true, freePageUrl: '/read/fixture/1', status: 'Checking access…' })
+    expect(html).toContain('href="/read/fixture/1"')
+    expect(html).toContain('Read page 1 free</a>')
+    expect(html).toContain('disabled="">Check access</button>')
+    expect(html).not.toContain('Review purchase')
+  })
+
   it.each(['ttn', 'test', 'main'] as const)('announces the price and describes the review button on %s', chain => {
     const html = render({ quote: { sats: 25, chain } })
     const id = html.match(/<p id="([^"]+)" role="status"/)?.[1]
