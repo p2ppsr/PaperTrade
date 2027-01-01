@@ -18,6 +18,9 @@ RUN npm run build && npm prune --omit=dev
 
 FROM ${RUNTIME_BASE_IMAGE}
 
+ARG SOURCE_COMMIT=unspecified
+LABEL org.opencontainers.image.revision=${SOURCE_COMMIT}
+LABEL org.opencontainers.image.title="PaperTrade"
 ENV NODE_ENV=production
 WORKDIR /app
 

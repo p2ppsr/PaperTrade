@@ -141,6 +141,14 @@ conversion dependencies.
 
 ## Runtime image security
 
+The manual `terra-pdf-fixture-image.yml` workflow now builds these same production
+Dockerfiles, including the full runtime base and author converters. Its filename
+and archive names remain compatible with the existing Terra importer; there is
+no separate PDF-only application or runtime Dockerfile. Only the deployed Terra
+configuration selects test identities, network, database and content bucket.
+The archive records the exact source revision in both `SOURCE_COMMIT` and the
+image label. Building or merging this workflow does not deploy either environment.
+
 `.github/workflows/image-security.yml` builds the complete runtime image on a
 GitHub-hosted Linux/amd64 runner for every runtime-input change, once a week,
 and on manual dispatch. It scans the exact built image with digest-pinned
