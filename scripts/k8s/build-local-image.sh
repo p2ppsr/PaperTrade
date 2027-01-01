@@ -76,6 +76,7 @@ if [[ "$build_target" == app || "$build_target" == all ]]; then
   docker build --platform linux/amd64 --file Dockerfile \
     --build-arg "NODE_IMAGE=$node_ref" \
     --build-arg "RUNTIME_BASE_IMAGE=$runtime_base_image" \
+    --build-arg "SOURCE_COMMIT=$source_sha" \
     --build-arg "VITE_APP_VERSION=$source_sha" --tag "${app_repo}:${image_tag}" .
   docker push "${app_repo}:${image_tag}"
   last_digest="$(digest_for "${app_repo}:${image_tag}" "$app_repo")"

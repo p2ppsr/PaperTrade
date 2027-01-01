@@ -1,4 +1,4 @@
-name: Build and scan Terra PDF fixture
+name: Build and scan Terra release candidate
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   fixture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       SOURCE_COMMIT: ${{ github.sha }}
     steps:
@@ -18,12 +18,20 @@ jobs:
         with:
           ref: ${{ env.SOURCE_COMMIT }}
           persist-credentials: false
-      - name: Build the isolated PDF fixture image
+      - name: Build the production runtime base
+        run: |
+          docker build --platform linux/amd64 --provenance=false \
+            --file Dockerfile.runtime-base --tag papertrade-runtime-base:terra-candidate .
+      - name: Build the exact production application image
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
           docker build --platform linux/amd64 --provenance=false \
-            --file Dockerfile.terra-pdf-fixture --build-arg "SOURCE_COMMIT=$SOURCE_COMMIT" \
+            --file Dockerfile --build-arg "SOURCE_COMMIT=$SOURCE_COMMIT" \
+            --build-arg "VITE_APP_VERSION=$SOURCE_COMMIT" \
+            --build-arg RUNTIME_BASE_IMAGE=papertrade-runtime-base:terra-candidate \
             --tag "papertrade-terra-fixture:$SOURCE_COMMIT" .
+      - name: Verify production author converters
+        run: scripts/k8s/verify-author-runtime.sh "papertrade-terra-fixture:$SOURCE_COMMIT"
       - name: Scan the exact image
         run: |
           docker run --rm \
@@ -34,6 +42,7 @@ jobs:
             "papertrade-terra-fixture:$SOURCE_COMMIT"
       - name: Require inventoried OS and npm packages, zero critical and zero fixable high
         run: |
+          .github/scripts/enforce-image-security.sh terra-image-scan.json
           jq -e 'any(.Results[]?; .Class == "os-pkgs" and ((.Packages // []) | length) > 0)
             and any(.Results[]?; .Class == "lang-pkgs" and ((.Packages // []) | length) > 0)' terra-image-scan.json >/dev/null
           jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or (.Severity == "HIGH" and (.FixedVersion // "") != "")) | {id: .VulnerabilityID, package: .PkgName, severity: .Severity}]' terra-image-scan.json > terra-image-blockers.json

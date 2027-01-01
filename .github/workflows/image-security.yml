@@ -51,6 +51,7 @@ jobs:
           docker build \
             --build-arg RUNTIME_BASE_IMAGE=papertrade-runtime-base:security-candidate \
             --build-arg VITE_APP_VERSION="${GITHUB_SHA}" \
+            --build-arg SOURCE_COMMIT="${GITHUB_SHA}" \
             --file Dockerfile \
             --tag papertrade:security-candidate \
             .
