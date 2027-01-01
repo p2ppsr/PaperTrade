@@ -63,7 +63,7 @@ service.
 
 Requirements:
 
-- Node.js 20 or newer;
+- Node.js 22 or newer;
 - npm;
 - MySQL or MariaDB;
 - a reachable BRC100 wallet storage service, such as
