@@ -199,6 +199,48 @@ removes only the isolated candidate resources and preserves the old public pool.
 Network-ops fleet gates and independent public probes remain required around
 the workflow.
 
+### Qualify an isolated production candidate before cutover
+
+The normal two-argument promoter still performs its complete one-step release.
+For native QA against an already scanned production image, use the optional
+two-phase path with one frozen, Mainnet-rendered manifest and the exact application
+source recorded by that image's build custody:
+
+```sh
+python3 scripts/k8s/promote-guarded.py desired.yaml "$IMAGE" \
+  --source-sha "$APPLICATION_SHA" --prepare-shadow-only /private/release/prepared.json
+# Qualify this isolated pool through the operator's controlled native QA route.
+python3 scripts/k8s/promote-guarded.py desired.yaml "$IMAGE" \
+  --source-sha "$APPLICATION_SHA" --resume-exact /private/release/prepared.json
+```
+
+Preparation creates only isolated candidate resources and exercises the same
+non-spending signed payment challenge and endpoint-withdrawal checks. It verifies
+Mainnet and the production reader origin in each process. The public Service and
+canonical Deployment stay unchanged. The exclusive, owner-only receipt contains
+the immutable image, application source, manifest and promoter hashes; canonical
+and candidate resource UIDs and complete state hashes; every namespace network
+policy; referenced configuration/credential hashes; and the tested Pod identities.
+Secret values are neither stored in the receipt nor rotated. Use the same promoter
+source for both steps. The control-script revision may differ from the application
+revision because this path reuses the qualified image rather than rebuilding it.
+
+This mode accepts the existing production resource layout with unchanged shared
+configuration and PDB. It rejects rendered Secrets or arbitrary new resources.
+Supply the frozen manifest directly; `deploy-local.sh` also manages credentials,
+so it is not the entry point for a split promotion. External scan, full fleet gates,
+strict public monitoring, merchant-outcome evidence and native wallet QA remain
+required; preparation is not a production release approval.
+
+Resume requires the prepared pool to exist with the same tested Pods, repeats
+readiness, non-spending smoke and Mainnet checks, and rereads resource and credential
+bindings immediately before cutover. Any drift requires reconciliation and renewed
+qualification. The public Service cutover tests its UID, resource version and full
+spec in the same JSON Patch. Resume never recreates or rehearses deletion of the
+prepared pool. A split-phase failure preserves the isolated pool for diagnosis;
+it never adopts or deletes an unknown candidate. The candidate is removed after a
+successful complete promotion using the existing drain and cleanup sequence.
+
 ## Shared authentication and payment state
 
 Migration `202609240001_shared_protocol_state.cjs` creates `auth_sessions`,
