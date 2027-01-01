@@ -1309,6 +1309,9 @@ h1 {
 @media (max-width: 840px) {
   .app-shell {
     grid-template-columns: 1fr;
+    /* The header should fit its controls rather than stretch into the empty
+       space left by a short reader/error page. */
+    grid-template-rows: auto 1fr;
   }
 
   .side {

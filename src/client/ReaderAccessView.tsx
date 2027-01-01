@@ -1,4 +1,5 @@
 import React, { useId } from 'react'
+import { Link } from 'react-router-dom'
 import type { ReaderChain } from './readerNetwork'
 
 interface ReaderAccessProps {
@@ -10,10 +11,11 @@ interface ReaderAccessProps {
   checkAccess: () => void
   reviewPurchase: (sats: number) => void
   retryOriginal: () => void
+  freePageUrl?: string
 }
 
 export function ReaderAccess ({
-  status, loading, quote, paymentUnconfirmed, canRetryPayment, checkAccess, reviewPurchase, retryOriginal
+  status, loading, quote, paymentUnconfirmed, canRetryPayment, checkAccess, reviewPurchase, retryOriginal, freePageUrl
 }: ReaderAccessProps): React.ReactElement {
   const statusId = useId()
   const offer = loading || paymentUnconfirmed || canRetryPayment ? null : quote
@@ -39,6 +41,7 @@ export function ReaderAccess ({
             Retry original delivery
           </button>
         )}
+        {freePageUrl != null && <Link className='button secondary' to={freePageUrl}>Read page 1 free</Link>}
       </div>
       {paymentUnconfirmed && (
         <p>

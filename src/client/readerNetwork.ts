@@ -7,6 +7,17 @@ type NetworkWallet = Pick<WalletClient, 'getNetwork' | 'getHeaderForHeight'>
 const TERRA_HEIGHT = 35_000
 const TERRA_HASH = '000000003aa3d93df736467e9db7386d56d0fd85fbe8f54fe087198c3de588d2'
 
+export function readerWalletNeedsSignIn (error: unknown): boolean {
+  if (error instanceof DesktopWalletUnavailable) return error.signedOut
+  if (error != null && typeof error === 'object') {
+    const code = Object.getOwnPropertyDescriptor(error, 'errorCode')?.value ??
+      Object.getOwnPropertyDescriptor(error, 'code')?.value
+    if (code === 'WALLET_NOT_AUTHENTICATED') return true
+    if (Object.getOwnPropertyDescriptor(error, 'message')?.value === 'Sign in to your wallet to continue.') return true
+  }
+  return error === 'Sign in to your wallet to continue.'
+}
+
 export function readerWalletIsSwitchingProfiles (error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
   return /\bwallet (?:is opening or changing profiles|profile is changing|profile changed before this call started|changed\. check access again)\b/i.test(message)
@@ -53,7 +64,7 @@ export async function checkReaderNetwork (chain: ReaderChain, wallet: NetworkWal
       return
     } catch (err) {
       const delay = startupDelays[attempt]
-      if (delay == null || !readerWalletIsSwitchingProfiles(err)) throw err
+      if (readerWalletNeedsSignIn(err) || delay == null || !readerWalletIsSwitchingProfiles(err)) throw err
       signal.throwIfAborted()
       // The native bridge rejected before dispatch. Only read-only network calls can retry.
       await new Promise<void>((resolve, reject) => {
@@ -82,7 +93,7 @@ export async function assertPaperTradeWalletNetwork (chain: ReaderChain, wallet:
   try {
     header = (await wallet.getHeaderForHeight({ height: TERRA_HEIGHT })).header
   } catch (error) {
-    if (error instanceof DesktopWalletUnavailable || readerWalletIsSwitchingProfiles(error)) throw error
+    if (error instanceof DesktopWalletUnavailable || readerWalletNeedsSignIn(error) || readerWalletIsSwitchingProfiles(error)) throw error
     throw new Error('Your wallet could not verify Terra Testnet. Check your wallet network before continuing.')
   }
   if (!/^[0-9a-f]{160}$/i.test(header) ||

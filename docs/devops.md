@@ -32,6 +32,15 @@ docker build -t papertrade:local .
 Production builds pass `RUNTIME_BASE_IMAGE` explicitly, so the public Dockerfile
 default remains usable for local builders without changing the cluster workflow.
 
+PaperTrade starts `node dist/server/server.js` directly. The runtime base retires
+the unused, unowned `/usr/bin/pebble` supervisor inherited from Ubuntu's OCI
+root filesystem; no package inventory or scan finding is excluded. If a future
+base assigns that file to a package, the build stops for dependency review.
+The first rollout containing this retirement must use `build_runtime_base=true`
+and record the resulting base digest. An app-only build on an older base does
+not contain this change. Runtime security CI scans the complete resulting image
+and exercises the actual author converters as the production user.
+
 ## Durable content storage
 
 Production runs two replicas on separate nodes. Both use the internal S3 API
