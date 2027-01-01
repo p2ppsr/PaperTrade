@@ -43,8 +43,7 @@ async function desktopErrorBody (response: Response): Promise<Record<string, unk
   }
 }
 
-async function isExplicitDesktopDenial (response: Response): Promise<boolean> {
-  const body = await desktopErrorBody(response)
+function isExplicitDesktopDenial (body: Record<string, unknown> | undefined): boolean {
   return body != null && Object.getOwnPropertyDescriptor(body, 'code')?.value === 'ERR_PERMISSION_DENIED' &&
     Object.getOwnPropertyDescriptor(body, 'retryable')?.value !== true &&
     /^(permission denied|the user has denied the request for permission)\.?$/i.test(
@@ -87,17 +86,26 @@ export class ReaderWalletClient extends WalletClient {
     const fetchWallet = transport.httpClient
     transport.httpClient = async (input, init) => {
       const response = await fetchWallet(input, init)
-      // The SDK discards Desktop's string codes. Handle read-only connection
-      // failures separately from a definite refusal to create a payment.
+      // Preserve the distinction between an unavailable wallet, a definite
+      // refusal and an uncertain payment when interpreting Desktop errors.
       if (init?.method !== 'POST' || response.redirected) return response
       if (response.status === 503 && typeof input === 'string' && READER_ACCESS_REQUESTS.has(input)) {
         const body = await desktopErrorBody(response)
         void response.body?.cancel().catch(() => {})
         throw new DesktopWalletUnavailable(body?.code === 'WALLET_NOT_AUTHENTICATED')
       }
-      if (input === `${LOCAL_WALLET}/createAction` && response.status === 400 && await isExplicitDesktopDenial(response)) {
-        void response.body?.cancel().catch(() => {})
-        throw Object.assign(new Error('The user has denied the request for permission.'), { code: 'ERR_PERMISSION_DENIED' })
+      if (input === `${LOCAL_WALLET}/createAction` && response.status === 400) {
+        const body = await desktopErrorBody(response)
+        if (isExplicitDesktopDenial(body)) {
+          void response.body?.cancel().catch(() => {})
+          throw Object.assign(new Error('The user has denied the request for permission.'), { code: 'ERR_PERMISSION_DENIED' })
+        }
+        // SDK 4.6 preserves plain HTTP error codes. A retryable or unreadable
+        // denial is not proof that no payment was created: keep its checkpoint.
+        if (body == null || Object.getOwnPropertyDescriptor(body, 'code')?.value === 'ERR_PERMISSION_DENIED') {
+          void response.body?.cancel().catch(() => {})
+          throw new Error('The wallet did not confirm this payment. Check access for the original payment before trying again.')
+        }
       }
       return response
     }

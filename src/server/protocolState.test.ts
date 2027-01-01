@@ -9,7 +9,7 @@ import path from 'node:path'
 import type { Server } from 'node:http'
 import express from 'express'
 import knex, { type Knex } from 'knex'
-import { AuthFetch, PrivateKey, ProtoWallet, type WalletInterface } from '@bsv/sdk'
+import { AuthFetch, PrivateKey, ProtoWallet, Transaction, P2PKH, LockingScript, UnlockingScript, Utils, type WalletInterface } from '@bsv/sdk'
 import { createAuthMiddleware } from '@bsv/auth-express-middleware'
 import { createPaymentMiddleware } from '@bsv/payment-express-middleware'
 import { afterEach, beforeEach, it } from 'vitest'
@@ -112,6 +112,88 @@ it('retains one atomic payment claim across replicas, new instances and migratio
   await assert.rejects(migration.down(), /Retain shared protocol state/)
   assert.equal(await new KnexPaymentReplayStore(database).claim(txid), false)
 })
+
+it('accepts one original payment across replicas and rereads the entitlement without another wallet action', async () => {
+  const merchant = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+  const reader = new ProtoWallet(PrivateKey.fromRandom()) as unknown as WalletInterface
+  reader.abortAction = async () => { throw new Error('No payment cancellation is expected in this fixture.') }
+  const { publicKey: profile } = await reader.getPublicKey({ identityKey: true })
+  const { publicKey: peerIdentity } = await merchant.getPublicKey({ identityKey: true })
+  let original = ''
+  let txid = ''
+  let preparations = 0
+  let submissions = 0
+  let credits = 0
+  let fulfillments = 0
+  const seen = new Set<string>()
+  const ancestor = new Transaction(1, [], [{ satoshis: 100, lockingScript: new P2PKH().lock(PrivateKey.fromRandom().toPublicKey().toAddress()) }])
+  // Wallet credit is a controlled test double. Actual SDK authentication,
+  // BEEF encoding, middleware and independent Knex claims run unchanged.
+  merchant.internalizeAction = async args => {
+    const current = Transaction.fromAtomicBEEF(args.tx).id('hex')
+    const isMerge = seen.has(current)
+    if (!isMerge) { seen.add(current); credits += 1 }
+    return { accepted: true, isMerge }
+  }
+  reader.createAction = async args => {
+    if (args.options?.sendWith != null) {
+      assert.deepEqual(args.options.sendWith, [txid])
+      submissions += 1
+      return { sendWithResults: [{ txid, status: 'unproven' }] }
+    }
+    preparations += 1
+    const [output] = args.outputs ?? []
+    assert.equal(output.satoshis, 25)
+    const instructions = JSON.parse(output.customInstructions ?? '{}') as { derivationPrefix: string, derivationSuffix: string }
+    const payment = new Transaction()
+    payment.addInput({ sourceTransaction: ancestor, sourceOutputIndex: 0, unlockingScript: new UnlockingScript() })
+    payment.addOutput({ satoshis: output.satoshis, lockingScript: LockingScript.fromHex(output.lockingScript) })
+    txid = payment.id('hex')
+    original = JSON.stringify({ derivationPrefix: instructions.derivationPrefix, derivationSuffix: instructions.derivationSuffix, transaction: Utils.toBase64(payment.toAtomicBEEF()) })
+    return { txid, tx: payment.toAtomicBEEF() }
+  }
+  const origins: string[] = []
+  for (const db of [database, replica]) {
+    const app = express()
+    const state = createProtocolState(db)
+    app.use(express.json(), createAuthMiddleware({ wallet: merchant, sessionManager: state.sessionManager }))
+    app.get('/page', (req, res, next) => {
+      assert.equal((req as typeof req & { auth?: { identityKey: string } }).auth?.identityKey, profile)
+      void db('payment_replays').where({ transactionId: txid }).first().then(entitled => {
+        res.status(entitled == null ? 409 : 200).json(entitled == null ? { code: 'PAGE_LOCKED' } : { access: 'owned', profile })
+      }).catch(next)
+    })
+    app.post('/page', createPaymentMiddleware({ wallet: merchant, replayStore: state.replayStore, calculateRequestPrice: () => 25 }), (req, res) => {
+      assert.equal((req as typeof req & { auth?: { identityKey: string } }).auth?.identityKey, profile)
+      fulfillments += 1
+      res.json({ access: 'paid' })
+    })
+    const server = app.listen(0, '127.0.0.1')
+    servers.push(server)
+    await once(server, 'listening')
+    const address = server.address()
+    assert.ok(address !== null && typeof address === 'object')
+    origins.push(`http://127.0.0.1:${address.port}`)
+  }
+  const client = new AuthFetch(reader)
+  const first = await client.fetch(origins[0] + '/page', { method: 'POST', expectedIdentityKey: peerIdentity })
+  assert.equal(first.status, 200)
+  assert.equal(preparations, 1)
+  assert.equal(submissions, 1)
+  const duplicate = await new AuthFetch(reader).fetch(origins[1] + '/page', {
+    method: 'POST', headers: { 'x-bsv-payment': original }, allowPayments: false, expectedIdentityKey: peerIdentity
+  })
+  assert.equal(duplicate.status, 409)
+  assert.equal((await duplicate.json() as { code: string }).code, 'ERR_PAYMENT_REPLAYED')
+  const reread = await new AuthFetch(reader).fetch(origins[1] + '/page?purchase=check', { allowPayments: false, expectedIdentityKey: peerIdentity })
+  assert.equal(reread.status, 200)
+  assert.deepEqual(await reread.json(), { access: 'owned', profile })
+  assert.equal(credits, 1)
+  assert.equal(fulfillments, 1)
+  assert.equal((await database('payment_replays').where({ transactionId: txid })).length, 1)
+  assert.equal(preparations, 1)
+  assert.equal(submissions, 1)
+}, 15000)
 
 it('accepts one signed reader challenge across replicas and limits the issued credential to the original entitlement scope', async () => {
   await readerMigration.up(database)

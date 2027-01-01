@@ -4,7 +4,7 @@ This guide is for running PaperTrade on a developer machine.
 
 ## Requirements
 
-- Node.js 20 or newer.
+- Node.js 22 or newer.
 - npm.
 - MySQL or MariaDB.
 - A BRC100-compatible wallet setup if you want to test authenticated or paid
@@ -85,6 +85,21 @@ environment. For local debugging, use a wallet browser or set
 
 ## Wallet SDK dependency baseline
 
-The application now pins published SDK 2.8.3 and Wallet Toolbox 2.14.0. SDK [TS Stack #581](https://github.com/bsv-blockchain/ts-stack/pull/581) separates automatic wallet discovery from subsequent approval/response timing: React Native and XDM discovery remain bounded, but a successfully discovered connection no longer inherits the probe-only deadline. Explicit operation timeouts and response/origin validation are preserved. Rebuild and deploy the web bundle to receive this fix; upgrading the wallet alone does not replace the application SDK.
+PaperTrade pins the published SDK 4.6.0, Wallet Toolbox 3.2.1, payment middleware
+2.3.0, and authentication middleware 2.4.0. Install the committed lockfile with
+`npm ci`; rebuild and deploy both the web bundle and server to use these versions.
+Upgrading a wallet alone does not replace the application's SDK.
 
-SDK [TS Stack #587](https://github.com/bsv-blockchain/ts-stack/pull/587) also repairs explicit-originator HTTP discovery and browser fetch binding while preserving signed action-history wire compatibility. This patch changes no PaperTrade BRC100 calls, paid-page policy, permissions or database schema. Apps bundling the affected client can take the SDK patch without rewriting their integration; there is no ecosystem-wide application migration requirement.
+The server continues to pass `WALLET_STORAGE_URL` and its configured chain to
+`Setup.createWalletClientNoEnv`. It shares authentication sessions and payment
+replay claims through Knex. This dependency update requires no schema migration
+and keeps PaperTrade's existing original-payment journal and entitlement recovery.
+The middleware's optional order reservation and payment lookup APIs are not
+enabled by a version change alone.
+
+The tests exercise actual SDK authentication, BRC-105 payment handling and shared
+database replay claims across independent replicas. They also check that a lost
+response is recovered using the original payment, a reread creates no new wallet
+action, and retryable or unreadable Desktop errors retain the payment checkpoint.
+The loopback tests use controlled wallet transaction fixtures and temporary
+databases; they spend no funds and do not replace funded staging qualification.

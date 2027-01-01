@@ -1,6 +1,7 @@
 import { HTTPWalletJSON } from '@bsv/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
+import { readerCheckout } from './readerCheckout'
 
 describe('PaperTrade desktop wallet transport', () => {
   const denial = { code: 'ERR_PERMISSION_DENIED', message: 'The user has denied the request for permission.' }
@@ -87,5 +88,19 @@ describe('PaperTrade desktop wallet transport', () => {
     const result = client.createAction({ description: 'Unlock PaperTrade page 5' })
     if (explicit) await expect(result).rejects.toMatchObject({ code: 'ERR_PERMISSION_DENIED' })
     else await expect(result).rejects.not.toMatchObject({ code: 'ERR_PERMISSION_DENIED' })
+  })
+
+  it('retains the original purchase when an HTTP denial is retryable or cannot be inspected', async () => {
+    for (const body of [{ ...denial, retryable: true }, { ...denial, extra: 'x'.repeat(4096) }]) {
+      const request: typeof fetch = async () => Response.json(body, { status: 400 })
+      const client = new ReaderWalletClient(new HTTPWalletJSON('papertrade.example', 'https://localhost:2121', request), 'papertrade.example')
+      const cancel = vi.fn()
+      const reserve = vi.fn().mockReturnValue('saved-original')
+      const checkout = readerCheckout(25, 2, new AbortController().signal, reserve, cancel)(client.createAction.bind(client))
+      await expect(checkout({ description: 'Unlock page 2', outputs: [{ satoshis: 25, lockingScript: '51', outputDescription: 'Page 2' }] }))
+        .rejects.toThrow('Check access for the original payment')
+      expect(reserve).toHaveBeenCalledOnce()
+      expect(cancel).not.toHaveBeenCalled()
+    }
   })
 })
