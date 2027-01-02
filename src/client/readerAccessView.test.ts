@@ -86,6 +86,9 @@ describe('reader payment review', () => {
     const recovery = render({ paymentUnconfirmed: true, canRetryPayment: true })
     expect(recovery).toContain('Retry original delivery</button>')
     expect(recovery).toContain('You won’t pay again.')
+    const hint = recovery.match(/<p id="([^"]+)">Retrying delivery/)?.[1]
+    expect(hint).toBeTruthy()
+    expect(recovery).toContain(`class="button secondary" type="button" aria-describedby="${hint ?? ''}">Retry original delivery`)
     expect(recovery).not.toContain('Review purchase')
   })
 })

@@ -46,6 +46,7 @@ export function ReaderAccess ({
   status, receipt, loading, quote, paymentUnconfirmed, canRetryPayment, checkAccess, reviewPurchase, retryOriginal, freePageUrl
 }: ReaderAccessProps): React.ReactElement {
   const statusId = useId()
+  const recoveryId = useId()
   const offer = receipt != null || loading || paymentUnconfirmed || canRetryPayment ? null : quote
   // Keep one live region mounted while switching from the wallet back to the reader.
   const announcement = offer == null
@@ -72,7 +73,7 @@ export function ReaderAccess ({
             </button>
           )}
           {!loading && canRetryPayment && (
-            <button className='button' type='button' onClick={retryOriginal}>
+            <button className='button secondary' type='button' aria-describedby={paymentUnconfirmed ? recoveryId : undefined} onClick={retryOriginal}>
               Retry original delivery
             </button>
           )}
@@ -80,10 +81,10 @@ export function ReaderAccess ({
         </div>
       )}
       {receipt == null && paymentUnconfirmed && (
-        <p>
+        <p id={recoveryId}>
           {canRetryPayment
             ? 'Retrying delivery uses the saved payment. You won’t pay again.'
-            : 'Check the original payment in your wallet activity before paying again.'}
+            : 'Use the original browser and wallet profile to check access. If it’s still locked, check your wallet activity.'}
         </p>
       )}
     </div>

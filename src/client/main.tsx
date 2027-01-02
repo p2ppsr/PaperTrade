@@ -962,13 +962,15 @@ function WalletHelp ({ message, inline = false, recovering = false, onUseStandar
     return (
       <details className='page-text'>
         <summary>Wallet help</summary>
-        {recovering && <p>Use the same browser and wallet profile you used for the purchase. Check access for free.</p>}
-        {hasWallet && !recovering && <p>Sign in with the wallet profile you used for this page. Review any request in your wallet.</p>}
+        <p>Already paid? Use the same browser and wallet profile you used for this page.</p>
         {macSetup}
         {!hasWallet && !externalMac && !recovering && <p>Open your wallet or use its built-in browser to check access for free.</p>}
         {walletOptions}
         {onUseStandardWallet != null && (
-          <button className='button secondary' type='button' onClick={onUseStandardWallet}>Use standard wallet connection</button>
+          <>
+            <p>Already connected? You can ask your wallet to check access directly. This is free.</p>
+            <button className='button secondary' type='button' onClick={onUseStandardWallet}>Check with wallet</button>
+          </>
         )}
       </details>
     )
@@ -1808,7 +1810,7 @@ function Reader (): JSX.Element {
       if (err instanceof Error && err.message === 'Timed out waiting for authenticated response.') {
         setReadOnlyWalletHelp(!pending)
         setMessage(pending
-          ? 'We couldn’t confirm access yet. Check the original payment before paying again.'
+          ? 'We couldn’t confirm access yet. Don’t pay again. Select Check access first.'
           : 'The wallet took too long to respond. Finish any open wallet request, then check access again.')
         postSignal('reader.paid_page_failed', usercomMetadata({ name: 'reader.paid_page_failed', surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, reason: 'wallet_response_timeout' } }))
         return
@@ -2850,7 +2852,7 @@ function Help ({ status }: { status: Status | null }): JSX.Element {
         </section>
         <section className='faq-item'>
           <h2>What if I paid and the page didn’t open?</h2>
-          <p>Use the original browser and wallet profile. Select <strong>Check access</strong> for free. If offered, <strong>Retry original delivery</strong> uses the saved payment without a second charge. If the page stays locked, use Feedback for help before paying again.</p>
+          <p>Use the original browser and wallet profile. Select <strong>Check access</strong> for free. If offered, <strong>Retry original delivery</strong> uses the saved payment without a second charge. If the page stays locked, use Feedback for help. Don’t pay again.</p>
         </section>
         <section className='faq-item'>
           <h2>Are the library books real public-domain works?</h2>
