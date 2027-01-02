@@ -1,10 +1,27 @@
-import { HTTPWalletJSON, WalletClient } from '@bsv/sdk'
+import { HTTPWalletJSON, WalletClient, WalletSessionUnsupportedError } from '@bsv/sdk'
 
 const LOCAL_WALLET = 'https://localhost:2121'
 const DESKTOP_CONNECTION_TIMEOUT_MS = 20_000
 const MAX_WALLET_ERROR_BODY = 4096
 const READER_ACCESS_REQUESTS = new Set(['getNetwork', 'getHeaderForHeight', 'getPublicKey', 'createSignature']
   .map(method => `${LOCAL_WALLET}/${method}`))
+
+// Bind only new purchases. Checking access and recovering a previous purchase
+// never require permission for a new spend.
+export async function bindReaderPurchase (
+  wallet: WalletClient,
+  identityKey: string,
+  network: 'mainnet' | 'testnet'
+): Promise<WalletClient> {
+  try {
+    return await wallet.bindSession({ identityKey, network })
+  } catch (error) {
+    if (error instanceof WalletSessionUnsupportedError) {
+      throw new Error('Update your wallet to buy a page with this profile. Nothing was sent. You can still read pages you already bought.')
+    }
+    throw new Error('Couldn’t verify your wallet profile. Nothing was sent. Check access again.')
+  }
+}
 
 export class DesktopWalletUnavailable extends Error {
   constructor (readonly signedOut: boolean) {

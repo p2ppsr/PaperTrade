@@ -20,7 +20,7 @@ import { appManifest, hostingOrigin, metaForPath, renderHtmlShell, robotsTxt, si
 import { isPublishedPageNumber, paymentForPaidPagesOnly } from './paymentRouting.js'
 import { claimReaderAccessChallenge, createProtocolState } from './protocolState.js'
 import { createReaderAccess } from './readerAccess.js'
-import { READER_ACCESS_HEADER, READER_ACCESS_VERSION } from '../shared/readerAccess.js'
+import { PAGE_ACCESS_DAYS, READER_ACCESS_HEADER, READER_ACCESS_VERSION } from '../shared/readerAccess.js'
 import { setPageResponseCachePolicy } from './pageResponseCache.js'
 import { loadMinedTerraPayment, recoverOriginalReaderPayment } from './originalReaderPayment.js'
 import { deleteStoredDirectory, readStoredFile, storeBuffer, storedFileExists } from './objectStorage.js'
@@ -496,7 +496,7 @@ async function findAcceptedPaymentEntitlement (publicationId: string, pageNumber
       reader_identity_key: readerIdentityKey,
       status: 'accepted'
     })
-    .andWhere('created_at', '>', db.raw('DATE_SUB(NOW(), INTERVAL 30 DAY)'))
+    .andWhere('created_at', '>', db.raw('DATE_SUB(NOW(), INTERVAL ? DAY)', [PAGE_ACCESS_DAYS]))
     .first()
   return row != null
 }
@@ -573,12 +573,12 @@ async function sendPublicationPageImage (
           publication_id: publication.id,
           page_number: pageNumber,
           reader_identity_key: readerIdentityKey,
-          expires_at: trx.raw('DATE_ADD(NOW(), INTERVAL 30 DAY)'),
+          expires_at: trx.raw('DATE_ADD(NOW(), INTERVAL ? DAY)', [PAGE_ACCESS_DAYS]),
           payment_id: paymentId
         })
         .onConflict(['publication_id', 'page_number', 'reader_identity_key'])
         .merge({
-          expires_at: trx.raw('DATE_ADD(NOW(), INTERVAL 30 DAY)'),
+          expires_at: trx.raw('DATE_ADD(NOW(), INTERVAL ? DAY)', [PAGE_ACCESS_DAYS]),
           payment_id: paymentId,
           updated_at: trx.fn.now()
         })
@@ -1427,6 +1427,7 @@ async function createApp (): Promise<express.Express> {
         res.status(404).json({ status: 'error', message: 'Page not found' })
         return
       }
+      res.locals.publicationTitle = publication.title
       next()
     } catch (err) {
       next(err)
@@ -1469,7 +1470,7 @@ async function createApp (): Promise<express.Express> {
       const priceSats = await calculatePagePrice(req)
       if (priceSats > 0) {
         res.setHeader('Cache-Control', 'private, no-store')
-        res.status(409).json({ status: 'error', code: 'PAGE_LOCKED', message: 'This page is still locked.', priceSats })
+        res.status(409).json({ status: 'error', code: 'PAGE_LOCKED', message: 'This page is still locked.', priceSats, title: res.locals.publicationTitle })
         return
       }
       next()

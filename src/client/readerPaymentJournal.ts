@@ -7,6 +7,18 @@ export interface ReaderPaymentScope {
   peer: string
 }
 
+export interface QuotedPage {
+  // The journal key scopes access to this publication, page and hashed profile.
+  key: string
+  scope: ReaderPaymentScope
+}
+
+export function requireQuotedPage (quote: QuotedPage, key: string, scope?: ReaderPaymentScope): void {
+  if (scope == null || quote.key !== key || quote.scope.chain !== scope.chain || quote.scope.peer !== scope.peer || quote.scope.origin !== scope.origin) {
+    throw new Error('The page or wallet changed. Check access again. Nothing was sent.')
+  }
+}
+
 export interface SavedReaderPayment {
   id: string
   scope: ReaderPaymentScope
