@@ -36,7 +36,7 @@ import {
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, readerWalletNeedsSignIn, type ReaderChain } from './readerNetwork'
-import { clearReaderSession, dispatchReaderAction, readerAccessSession, readerAccessWasDeclined, readerAuthFetch, readerCheckout, ReaderPaymentDeclinedError, ReaderReceiptDeclinedError, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, dispatchReaderAction, readerAccessSession, readerAuthFetch, readerCheckFailure, readerCheckout, ReaderPaymentDeclinedError, ReaderReceiptDeclinedError, restoreReaderPaymentHeader, retryReaderPayment, walletFailureReason } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
 import { bindReaderPurchase, DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
 import {
@@ -348,7 +348,7 @@ function instrumentWalletForTelemetry<T extends WalletClient> (wallet: T, purcha
             context: {
               ...requestContext,
               walletMethod: property,
-              message
+              reason: signedOut ? 'signed_out' : walletFailureReason(err)
             }
           })
           throw err
@@ -534,12 +534,13 @@ async function authFetch (
       }
       const normalized = normalizeWalletTransportError(err)
       const failureSeverity = walletFailureSeverity(normalized.message, hasEmbeddedWalletBridge())
+      const reason = walletFailureReason(err)
       postTelemetry('wallet.request_failed', failureSeverity, {
         durationMs: performance.now() - startedAt,
         context: {
           method,
           url: new URL(requestUrl).pathname,
-          message: normalized.message
+          reason
         }
       })
       postSignal('wallet.action_failed', {
@@ -549,7 +550,7 @@ async function authFetch (
           action,
           method,
           path: new URL(requestUrl).pathname,
-          message: normalized.message,
+          reason,
           durationMs: Math.round(performance.now() - startedAt)
         }
       })
@@ -1767,7 +1768,9 @@ function Reader (): JSX.Element {
       if (currentPage === 1) rememberReaderPageImage(id, currentPage, image)
       await renderImage(image, false)
     } catch (err) {
-      if (signal.aborted || (!buying && isAbortError(err))) return
+      // Leaving the page aborts our controller. A wallet can cancel its own
+      // prompt while the reader is still here and needs a way forward.
+      if (signal.aborted) return
       setPaymentApproved(false)
       if (err instanceof ReaderPaymentDeclinedError) {
         setMessage(err.message)
@@ -1807,6 +1810,18 @@ function Reader (): JSX.Element {
         return
       }
       setCanRetryPayment(canRecoverOriginal())
+      const checkFailure = currentPage > 1 && !buying ? readerCheckFailure(err, pending || retryOriginal === true) : undefined
+      if (checkFailure != null) {
+        setReadOnlyWalletHelp(true)
+        setMessage(checkFailure.message)
+        postSignal('reader.paid_page_failed', usercomMetadata({
+          name: 'reader.paid_page_failed',
+          surface: 'reader',
+          tags: ['access:checking', `status:${checkFailure.reason}`],
+          context: { publicationId: id, pageNumber: currentPage, reason: checkFailure.reason, pending }
+        }))
+        return
+      }
       if (err instanceof Error && err.message === 'Timed out waiting for authenticated response.') {
         setReadOnlyWalletHelp(!pending)
         setMessage(pending
@@ -1819,20 +1834,17 @@ function Reader (): JSX.Element {
       const nextMessage = profileSwitch
         ? 'Your wallet is getting ready. Checking access is free.'
         : friendlyErrorMessage(err, 'Unable to load page')
-      const declined = !buying && readerAccessWasDeclined(err)
-      const helpInline = currentPage > 1 && (declined || isWalletHelpMessage(nextMessage))
+      const helpInline = currentPage > 1 && isWalletHelpMessage(nextMessage)
       setReadOnlyWalletHelp(helpInline)
       if (helpInline) {
-        setMessage(declined
-          ? 'Reading access was declined. You can check again for free.'
-          : pending
-            ? 'We couldn’t confirm access yet.'
-            : 'We couldn’t check access. Try again when your wallet is ready. Checking is free.')
+        setMessage(pending
+          ? 'We couldn’t confirm access yet.'
+          : 'We couldn’t check access. Try again when your wallet is ready. Checking is free.')
       } else {
         setMessage(profileSwitch || !pending ? nextMessage : 'We couldn’t confirm access yet.')
       }
       const eventName = currentPage === 1 ? 'reader.first_page_failed' : 'reader.paid_page_failed'
-      postSignal(eventName, usercomMetadata({ name: eventName, surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, message: nextMessage } }))
+      postSignal(eventName, usercomMetadata({ name: eventName, surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, reason: walletFailureReason(err), pending } }))
     } finally {
       if (readerRequest.current === controller) {
         readerRequest.current = null

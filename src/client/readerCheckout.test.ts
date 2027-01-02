@@ -2,10 +2,10 @@ import { once } from 'node:events'
 import { runInNewContext } from 'node:vm'
 import { createAuthMiddleware } from '@bsv/auth-express-middleware'
 import { createPaymentMiddleware } from '@bsv/payment-express-middleware'
-import { LockingScript, MerklePath, P2PKH, PrivateKey, ProtoWallet, PublicKey, Transaction, UnlockingScript, Utils, createNonce, type WalletInterface } from '@bsv/sdk'
+import { LockingScript, MerklePath, P2PKH, PrivateKey, ProtoWallet, PublicKey, Transaction, UnlockingScript, Utils, WalletWireProcessor, WalletWireTransceiver, createNonce, type WalletInterface } from '@bsv/sdk'
 import express from 'express'
 import { describe, expect, it, vi } from 'vitest'
-import { clearReaderSession, dispatchReaderAction, findOriginalReaderPayment, readerAccessSession, readerAuthFetch, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, dispatchReaderAction, findOriginalReaderPayment, readerAccessSession, readerAuthFetch, readerAccessWasDeclined, readerCheckFailure, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment, walletFailureReason } from './readerCheckout'
 import { checkReaderNetwork, readerWalletIsSwitchingProfiles } from './readerNetwork'
 import { matchingReaderPayment, readerPaymentHeader, requireQuotedPage } from './readerPaymentJournal'
 import { loadMinedTerraPayment, recoverOriginalReaderPayment } from '../server/originalReaderPayment'
@@ -16,6 +16,61 @@ const requestedPayment = {
 }
 
 describe('Reader checkout', () => {
+  it('keeps provider text out of diagnostics and distinguishes an interrupted original receipt lookup', async () => {
+    const denial = { code: 'ERR_PERMISSION_DENIED', message: 'Private wallet detail' }
+    expect(walletFailureReason(denial)).toBe('permission_not_granted')
+    expect(walletFailureReason({ ...denial, txid: 'a'.repeat(64) })).toBe('action_unconfirmed')
+    expect(walletFailureReason(new Error('Private wallet detail'))).toBe('request_failed')
+    const abort = new DOMException('Private wallet detail', 'AbortError')
+    const listActions = vi.fn().mockRejectedValue(abort)
+    const error = await findOriginalReaderPayment({ listActions }, '6f2e4d28-51ac-49cf-bd1b-9b66d43a8518', 'papertrade.example')
+      .catch((error: unknown) => error)
+    expect(listActions).toHaveBeenCalledOnce()
+    expect(walletFailureReason(error)).toBe('request_interrupted')
+    expect(readerCheckFailure(error, true)).toEqual({
+      reason: 'access_incomplete', message: 'We couldn’t confirm access yet. Don’t pay again.'
+    })
+  })
+
+  it('uses neutral guidance when Wallet Wire masks the reason a free check ended', async () => {
+    const denial = Object.assign(new Error('The user has denied the request for permission.'), { code: 'ERR_PERMISSION_DENIED' })
+    for (const cause of [denial, new Error('Unrelated wallet error')]) {
+      const wallet = { getPublicKey: vi.fn().mockRejectedValue(cause), createAction: vi.fn() }
+      const bridge = new WalletWireTransceiver(new WalletWireProcessor(wallet as unknown as WalletInterface))
+      const error = await bridge.getPublicKey({ identityKey: true }, 'papertrade.example').catch((error: unknown) => error)
+      expect(wallet.getPublicKey).toHaveBeenCalledOnce()
+      expect(wallet.createAction).not.toHaveBeenCalled()
+      expect(error).toMatchObject({ code: 1, message: 'Wallet operation failed' })
+      expect(readerAccessWasDeclined(error)).toBe(false)
+      expect(readerCheckFailure(error, false)).toEqual({
+        reason: 'access_incomplete', message: 'The access check didn’t finish. You can check again for free.'
+      })
+      const cancel = vi.fn()
+      const approve = readerCheckout(25, 4, new AbortController().signal, vi.fn(), cancel)
+      await expect(approve(vi.fn().mockRejectedValue(error))(requestedPayment)).rejects.toBe(error)
+      expect(cancel).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each([
+    [{ code: 'ERR_PERMISSION_DENIED' }, 'access_not_granted'],
+    [new DOMException('Closed', 'AbortError'), 'access_incomplete'],
+    [new Error('No wallet available over any communication substrate. Install a BSV wallet today!'), 'wallet_unavailable'],
+    [new Error('React Native wallet response timed out.'), 'wallet_response_timeout'],
+    [new Error('Wallet connection timed out.'), 'wallet_response_timeout'],
+    [new Error('XDM wallet response timed out.'), 'wallet_response_timeout'],
+    [new Error('Timed out waiting for authenticated response.'), 'wallet_response_timeout']
+  ])('keeps free checks separate from an unresolved original (%s)', (error, reason) => {
+    expect(readerCheckFailure(error, false)).toMatchObject({ reason, message: expect.stringContaining('free') })
+    expect(readerCheckFailure(error, true)).toEqual({ reason, message: 'We couldn’t confirm access yet. Don’t pay again.' })
+  })
+
+  it('does not replace specific network and profile guidance or read foreign accessors', () => {
+    expect(readerCheckFailure(new Error('Switch your wallet to Terra Testnet to unlock this page.'), false)).toBeUndefined()
+    expect(readerCheckFailure(new Error('Your wallet changed. Check access again.'), false)).toBeUndefined()
+    expect(readerCheckFailure({ get message () { throw new Error('Untrusted getter') } }, false)).toBeUndefined()
+  })
+
   it('gives a declined read clear recovery even when the bridge loses the error code', async () => {
     const readError: unknown = runInNewContext("new Error('The user has denied the request for permission.')")
     expect(readerAccessWasDeclined(readError)).toBe(true)
