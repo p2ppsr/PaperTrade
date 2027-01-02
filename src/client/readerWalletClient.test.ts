@@ -92,7 +92,7 @@ describe('PaperTrade desktop wallet transport', () => {
       }, { status: 503 }))
       .mockResolvedValueOnce(Response.json({ network: 'mainnet' }))
     const client = new ReaderWalletClient(new HTTPWalletJSON('papertrade.example', 'https://localhost:2121', request), 'papertrade.example')
-    await expect(client.getNetwork({})).rejects.toThrow(/Sign in to Metanet Client.*check access.*free/)
+    await expect(client.getNetwork({})).rejects.toThrow(/Sign in to your wallet.*check access.*free.*same profile/)
     expect(request).toHaveBeenCalledOnce()
     await expect(client.getNetwork({})).resolves.toEqual({ network: 'mainnet' })
     expect(request.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('https://localhost:2121/getNetwork'))

@@ -27,7 +27,7 @@ safety:
     unit: sats
   testIdentities:
     - purpose: reader
-      source: "Approved funded ProofRun reader wallet in Metanet Explorer, BSV Browser, or local desktop wallet bridge. Do not record seed phrase, private key, auth token, raw signature, raw transaction, or wallet storage secret."
+      source: "Approved funded ProofRun reader wallet with wallet session support in a wallet browser or local desktop wallet bridge. Do not record seed phrase, private key, auth token, raw signature, raw transaction, or wallet storage secret."
   cleanup:
     required: false
     instructions: "Reader entitlement and ledger entries may remain as production evidence. Use a low-value public-domain publication and document the purchased publication/page."

@@ -27,7 +27,7 @@ export async function bindReaderPurchase (
 export class DesktopWalletUnavailable extends Error {
   constructor (readonly signedOut: boolean) {
     super(signedOut
-      ? 'Sign in to Metanet Client, then check access for free. If you already paid, use the same profile.'
+      ? 'Sign in to your wallet, then check access for free. If you already paid, use the same profile.'
       : 'Please wait for your wallet to open, then check access again for free.')
   }
 }

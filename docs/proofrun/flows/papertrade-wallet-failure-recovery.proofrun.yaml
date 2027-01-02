@@ -70,7 +70,7 @@ flow:
   steps:
     - id: signed-out-desktop
       actor: target-reader
-      action: "With Metanet Client running and signed out, open page 2 in Safari and select Check access. Sign in to the original reader profile and check again."
+      action: "Run once with Peacock Wallet and once with Metanet Client. With only the selected wallet running and signed out, open page 2 in Safari and select Check access. Sign in to the original reader profile and check again."
       expected:
         ui:
           - "The reader sees sign-in guidance and a free Check access action without a raw bridge error, price or purchase control while signed out."
@@ -83,12 +83,12 @@ flow:
         thresholdMs: 15000
     - id: missing-wallet-browser
       actor: target-reader
-      action: "Open page 2 in a clean browser with no supported wallet substrate."
+      action: "Open page 2 in a clean browser with no supported wallet substrate. On Mac, select Check access, expand Wallet help, then return to page 1."
       expected:
         ui:
           - "The page does not spin indefinitely."
-          - "The app explains that a BRC100-compatible wallet is needed."
-          - "The app offers useful next actions such as reading page 1, opening Help, or getting a supported wallet."
+          - "Mac help names the Connect browser apps securely… menu command for Peacock Wallet and Metanet Client. Mobile help offers the matching app store without Mac setup instructions."
+          - "Read page 1 free works without wallet setup or granting a permission."
         domain:
           - "No entitlement, payment, or ledger entry is created."
         telemetry:

@@ -2,8 +2,9 @@ import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useStat
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { AuthFetch, Hash, Utils, type WalletClient } from '@bsv/sdk'
-import { Activity, BookOpen, Check, ExternalLink, FileText, Github, HelpCircle, Home, Image, Info, Library, MessageCircle, Monitor, Palette, Pause, Play, RefreshCw, Search, Settings, Share2, SlidersHorizontal, Smartphone, Square, Upload, User, Volume2, X } from 'lucide-react'
+import { Activity, BookOpen, Check, FileText, Github, HelpCircle, Home, Image, Info, Library, MessageCircle, Palette, Pause, Play, RefreshCw, Search, Settings, Share2, SlidersHorizontal, Smartphone, Square, Upload, User, Volume2, X } from 'lucide-react'
 import './styles.css'
+import { isDesktopMac, MacWalletSetup, WalletDownloads } from './WalletSetup'
 import { listedPagePrice, pageTerms, ReaderAccess, readerReceipt, type PageOffer } from './ReaderAccessView'
 import {
   buildUsercomFeedback,
@@ -182,11 +183,6 @@ const WALLET_ORIGINATOR = (import.meta as any).env?.VITE_WALLET_ORIGINATOR ?? wi
 const WALLET_SUBSTRATE_OVERRIDE = (import.meta as any).env?.VITE_WALLET_SUBSTRATE as string | undefined
 const APP_RELEASE = (import.meta as any).env?.VITE_APP_VERSION ?? 'browser'
 const TELEMETRY_ENDPOINT = `${API}/telemetry`
-const GET_METANET_DOWNLOADS_URL = 'https://getmetanet.com/downloads'
-const METANET_EXPLORER_IOS_URL = 'https://apps.apple.com/us/app/metanet-explorer/id6752445658'
-const METANET_EXPLORER_ANDROID_URL = 'https://play.google.com/store/apps/details?id=app.metanet.explorer'
-const BSV_BROWSER_ANDROID_URL = 'https://play.google.com/store/apps/details?id=org.bsvassociation.browser'
-const BSV_BROWSER_URL = 'https://desktop.bsvb.tech/'
 const PAPERTRADE_GITHUB_URL = 'https://github.com/p2ppsr/PaperTrade'
 let activeWalletRequestContext: Record<string, unknown> = {}
 let activeWalletRequestContextToken = 0
@@ -259,13 +255,6 @@ const DEFAULT_APPEARANCE: Appearance = {
   logoUrl: null,
   iconUrl: null,
   ogImageUrl: null
-}
-
-interface WalletOption {
-  label: string
-  description: string
-  href: string
-  icon: 'phone' | 'desktop'
 }
 
 function resetWalletClients (reason: string): void {
@@ -384,8 +373,7 @@ function hasEmbeddedWalletBridge (): boolean {
 }
 
 function usesExternalMacWallet (): boolean {
-  return getWalletSubstrate() === 'auto' && /Macintosh/i.test(window.navigator.userAgent) &&
-    window.navigator.maxTouchPoints < 2
+  return getWalletSubstrate() === 'auto' && isDesktopMac(window.navigator)
 }
 
 function hasResponsiveWallet (): boolean {
@@ -950,49 +938,6 @@ function isWalletHelpMessage (message: string): boolean {
     lower.includes('authenticate')
 }
 
-function platformWalletOptions (): WalletOption[] {
-  const ua = window.navigator.userAgent.toLowerCase()
-  const isIOS = /iphone|ipad|ipod/.test(ua)
-  const isAndroid = ua.includes('android')
-  const mobileOptions: WalletOption[] = [
-    {
-      label: 'Metanet Explorer for iOS',
-      description: 'Best choice on iPhone and iPad. Browse PaperTrade inside the app and approve page payments there.',
-      href: METANET_EXPLORER_IOS_URL,
-      icon: 'phone'
-    },
-    {
-      label: 'Metanet Explorer for Android',
-      description: 'Android wallet browser for Metanet apps, identity, and micropayments.',
-      href: METANET_EXPLORER_ANDROID_URL,
-      icon: 'phone'
-    },
-    {
-      label: 'BSV Browser',
-      description: 'Compatible BRC100 browser with built-in identity and micropayments.',
-      href: isAndroid ? BSV_BROWSER_ANDROID_URL : BSV_BROWSER_URL,
-      icon: isAndroid ? 'phone' : 'desktop'
-    }
-  ]
-  const desktopOptions: WalletOption[] = [
-    {
-      label: 'Get Metanet',
-      description: 'Download the Metanet wallet/client for this device, then open PaperTrade again.',
-      href: GET_METANET_DOWNLOADS_URL,
-      icon: 'desktop'
-    },
-    {
-      label: 'BSV Browser',
-      description: 'Use a BRC100-compatible browser for wallet login, identity, and page payments.',
-      href: BSV_BROWSER_URL,
-      icon: 'desktop'
-    }
-  ]
-  if (isIOS) return [mobileOptions[0], mobileOptions[2], desktopOptions[0]]
-  if (isAndroid) return [mobileOptions[2], mobileOptions[1], desktopOptions[0]]
-  return desktopOptions
-}
-
 function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet }: {
   message: string
   freePageUrl?: string
@@ -1009,44 +954,21 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
       </button>
     )
   }
-  const options = platformWalletOptions()
   const hasWallet = hasResponsiveWallet()
   const externalMac = !hasWallet && usesExternalMacWallet()
-  const macSetup = externalMac && (
-    <>
-      <p>Allow PaperTrade to connect to apps on your Mac if the browser asks. If you previously blocked it, allow local network access for this site in your browser’s site settings.</p>
-      <p>In Metanet Client, choose <strong>Connect browser apps securely…</strong> from the app menu, then come back and select <strong>Check access</strong>.</p>
-    </>
-  )
-  const walletOptions = !hasWallet && (
-    <div className='wallet-options'>
-      {options.map(option => (
-        <a className='wallet-option' href={option.href} target='_blank' rel='noreferrer' key={option.label}>
-          {option.icon === 'phone' ? <Smartphone size={20} /> : <Monitor size={20} />}
-          <span>
-            <strong>{option.label}</strong>
-            <small>{option.description}</small>
-          </span>
-          <ExternalLink size={16} />
-        </a>
-      ))}
-    </div>
-  )
+  const macSetup = externalMac && <MacWalletSetup reader={inline} />
+  const walletOptions = !hasWallet && <WalletDownloads device={window.navigator} />
   if (inline) {
     return (
       <details className='page-text'>
         <summary>Wallet help</summary>
-        <p>
-          {hasWallet
-            ? 'Sign in with the wallet profile you used for this page. If the wallet shows a request, review it there.'
-            : 'Open PaperTrade in a compatible wallet browser to check your page access.'}
-        </p>
+        {hasWallet && <p>Sign in with the wallet profile you used for this page. Review any request in your wallet.</p>}
         {macSetup}
+        {!hasWallet && !externalMac && <p>Open your wallet or use its built-in browser to check access for free.</p>}
         {walletOptions}
         {onUseStandardWallet != null && (
           <button className='button secondary' type='button' onClick={onUseStandardWallet}>Use standard wallet connection</button>
         )}
-        {freePageUrl != null && <Link className='button secondary' to={freePageUrl}><BookOpen size={18} /> Read page 1 free</Link>}
       </details>
     )
   }
@@ -2833,7 +2755,6 @@ function Admin ({ status, refreshStatus }: { status: Status | null, refreshStatu
 
 function About ({ status }: { status: Status | null }): JSX.Element {
   const appearance = appearanceFromStatus(status)
-  const walletOptions = platformWalletOptions()
   useEffect(() => {
     setClientMeta(`About ${appearance.serverName} | BSV per-page publishing`, appearance.metaDescription)
   }, [appearance.metaDescription, appearance.serverName])
@@ -2852,7 +2773,7 @@ function About ({ status }: { status: Status | null }): JSX.Element {
         <section className='tool-panel about-panel'>
           <BookOpen size={24} />
           <h2>For readers</h2>
-          <p>Start at the {appearance.newsstandLabel.toLowerCase()}, read page 1, then continue in a compatible wallet browser when a paid page asks for authentication and payment.</p>
+          <p>Read page 1 free. Check access with your wallet on later pages. You’ll see the price before deciding to pay.</p>
           <Link className='button' to='/'>Open {appearance.newsstandLabel.toLowerCase()}</Link>
         </section>
         <section className='tool-panel about-panel'>
@@ -2870,19 +2791,9 @@ function About ({ status }: { status: Status | null }): JSX.Element {
       </div>
 
       <section className='tool-panel publication-list'>
-        <h2>Compatible wallets</h2>
-        <div className='wallet-options'>
-          {walletOptions.map(option => (
-            <a className='wallet-option' href={option.href} target='_blank' rel='noreferrer' key={option.label}>
-              {option.icon === 'phone' ? <Smartphone size={20} /> : <Monitor size={20} />}
-              <span>
-                <strong>{option.label}</strong>
-                <small>{option.description}</small>
-              </span>
-              <ExternalLink size={16} />
-            </a>
-          ))}
-        </div>
+        <h2>Wallets for this device</h2>
+        <p>New purchases need a wallet that can keep the same profile selected through payment. If yours needs an update, you can still check access to pages you bought.</p>
+        <WalletDownloads device={window.navigator} />
       </section>
 
       <section className='tool-panel publication-list'>
@@ -2932,7 +2843,7 @@ function Help ({ status }: { status: Status | null }): JSX.Element {
         </section>
         <section className='faq-item'>
           <h2>Why do I need a wallet?</h2>
-          <p>A wallet handles identity, authentication, and payments. PaperTrade does not take custody of your wallet. On mobile, opening PaperTrade in a compatible wallet browser usually gives the smoothest reading flow.</p>
+          <p>Your wallet lets PaperTrade recognize pages you bought. Checking access is free. For a new purchase, review the total in your wallet. If asked to update, use the latest version so payment stays with the profile you chose.</p>
         </section>
         <section className='faq-item'>
           <h2>Are the library books real public-domain works?</h2>
