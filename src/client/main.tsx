@@ -4,7 +4,7 @@ import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams
 import { AuthFetch, Hash, Utils, type WalletClient } from '@bsv/sdk'
 import { Activity, BookOpen, Check, ExternalLink, FileText, Github, HelpCircle, Home, Image, Info, Library, MessageCircle, Monitor, Palette, Pause, Play, RefreshCw, Search, Settings, Share2, SlidersHorizontal, Smartphone, Square, Upload, User, Volume2, X } from 'lucide-react'
 import './styles.css'
-import { ReaderAccess } from './ReaderAccessView'
+import { listedPagePrice, pageTerms, ReaderAccess, readerReceipt, type PageOffer } from './ReaderAccessView'
 import {
   buildUsercomFeedback,
   buildUsercomSignal,
@@ -37,10 +37,10 @@ import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, readerWalletNeedsSignIn, type ReaderChain } from './readerNetwork'
 import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerAuthFetch, readerCheckout, ReaderPaymentDeclinedError, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
-import { DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
+import { bindReaderPurchase, DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
 import {
   clearReaderPayment, matchingReaderIntent, matchingReaderPayment, readerPaymentDerivation, readerPaymentHeader, readReaderPayment,
-  reserveReaderPayment, saveReaderPayment, type ReaderPaymentScope, type SavedReaderPayment
+  requireQuotedPage, reserveReaderPayment, saveReaderPayment, type QuotedPage, type ReaderPaymentScope, type SavedReaderPayment
 } from './readerPaymentJournal'
 import { READER_ACCESS_VERSION } from '../shared/readerAccess'
 
@@ -60,6 +60,7 @@ interface Status {
   commissionBps: number
   displayUnit: 'sats' | 'usd_cents'
   walletStorageUrl: string
+  walletChain: ReaderChain
   serverPublicKey?: string
   appearance: Appearance
 }
@@ -314,7 +315,7 @@ function summarizeWalletResult (result: unknown): Record<string, unknown> {
   })
 }
 
-function instrumentWalletForTelemetry (wallet: ReaderWalletClient): ReaderWalletClient {
+function instrumentWalletForTelemetry<T extends WalletClient> (wallet: T): T {
   const instrumented = new Proxy(wallet as unknown as Record<string, unknown>, {
     get (target, property, receiver) {
       const value = Reflect.get(target, property, receiver)
@@ -359,7 +360,7 @@ function instrumentWalletForTelemetry (wallet: ReaderWalletClient): ReaderWallet
         }
       }
     }
-  }) as unknown as ReaderWalletClient
+  }) as unknown as T
   return instrumented
 }
 
@@ -566,7 +567,7 @@ async function authFetch (
   const requestWithAuthRetry = async (): Promise<Response> => {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const response = await request()
-      if (response.status !== 401 || attempt > 0 || !hasEmbeddedWalletBridge()) return response
+      if (response.status !== 401 || attempt > 0 || init?.allowPayments === true || !hasEmbeddedWalletBridge()) return response
 
       postTelemetry('wallet.request_unauthenticated_retry', 'warn', {
         requestId: response.headers.get('x-papertrade-request-id'),
@@ -684,11 +685,14 @@ async function pageFetch (
       await startReaderVisit(currentWallet, readerScope, identity, API, WALLET_ORIGINATOR, signal)
     return { chain, response: await fetchReaderVisitPage(pageUrl, visit, signal) }
   }
+  const wallet = purchase
+    ? instrumentWalletForTelemetry(await bindReaderPurchase(currentWallet, identity, chain === 'main' ? 'mainnet' : 'testnet'))
+    : currentWallet
+  signal.throwIfAborted()
   const response = await authFetch(purchase ? pageUrl : `${pageUrl}&purchase=check`,
     { signal, method: purchase ? 'POST' : 'GET', paymentRetryAttempts: 1, allowPayments: purchase, expectedIdentityKey: peerIdentity },
     purchase ? 'unlock this page' : 'check access to this page',
     () => {
-      const wallet = currentWallet
       if (authorize == null) {
         return readerAccessSession(wallet, { chain, profile: identity, origin: window.location.origin, peerIdentity, originator: WALLET_ORIGINATOR })
       }
@@ -1471,6 +1475,7 @@ function Newsstand ({ status }: { status: Status | null }): JSX.Element {
 function PublicationDetail ({ status }: { status: Status | null }): JSX.Element {
   const { id = '' } = useParams()
   const [publication, setPublication] = useState<Publication | null>(null)
+  const price = listedPagePrice(status)
   useEffect(() => {
     void fetch(`${API}/publications/${id}`).then(async res => await res.json()).then((json: { publication?: Publication | null }) => {
       const loaded = json.publication ?? null
@@ -1499,9 +1504,10 @@ function PublicationDetail ({ status }: { status: Status | null }): JSX.Element 
       <div className='facts'>
         <span>{publication.pageCount} pages</span>
         <span>Page 1 free</span>
-        <span>{status?.pricePerPageSats ?? 25} sats per paid page</span>
+        {publication.pageCount > 1 && price != null && <span>{price} per paid page</span>}
         {publication.sourceUrl != null && <a href={publication.sourceUrl} target='_blank' rel='noreferrer'>Source text</a>}
       </div>
+      {publication.pageCount > 1 && price != null && <p>{pageTerms}</p>}
     </section>
   )
 }
@@ -1593,7 +1599,8 @@ function Reader (): JSX.Element {
   const [message, setMessage] = useState('Loading page...')
   const [isLoading, setIsLoading] = useState(true)
   const [readOnlyAccessCheck, setReadOnlyAccessCheck] = useState(true)
-  const [quotedPrice, setQuotedPrice] = useState<{ sats: number, chain: ReaderChain } | null>(null)
+  const [quotedPrice, setQuotedPrice] = useState<(PageOffer & QuotedPage) | null>(null)
+  const [receipt, setReceipt] = useState('')
   const [paymentApproved, setPaymentApproved] = useState(false)
   const [paymentUnconfirmed, setPaymentUnconfirmed] = useState(false)
   const [canRetryPayment, setCanRetryPayment] = useState(false)
@@ -1685,9 +1692,9 @@ function Reader (): JSX.Element {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
   }, [id, currentPage])
 
-  const loadPage = useCallback(async (options: { purchasePrice?: number, recheckIdentity?: boolean, standardWallet?: boolean, retryOriginal?: boolean } = {}): Promise<void> => {
-    const { purchasePrice, recheckIdentity, standardWallet, retryOriginal } = options
-    const buying = purchasePrice != null
+  const loadPage = useCallback(async (options: { purchase?: PageOffer & QuotedPage, recheckIdentity?: boolean, standardWallet?: boolean, retryOriginal?: boolean } = {}): Promise<void> => {
+    const { purchase, recheckIdentity, standardWallet, retryOriginal } = options
+    const buying = purchase != null
     if (readerRequest.current != null) return
     const controller = new AbortController()
     readerRequest.current = controller
@@ -1698,6 +1705,7 @@ function Reader (): JSX.Element {
     let savedPayment: SavedReaderPayment | undefined
     const bindProfile = async (identity: string, scope?: ReaderPaymentScope): Promise<SavedReaderPayment | undefined> => {
       pendingKey = pendingPrefix + Utils.toHex(Hash.sha256(Utils.toArray(identity, 'hex')))
+      if (purchase != null) requireQuotedPage(purchase, pendingKey, scope)
       paymentScope = scope
       savedPayment = await readReaderPayment(pendingKey).catch(() => undefined)
       return savedPayment
@@ -1720,9 +1728,9 @@ function Reader (): JSX.Element {
         try { window.localStorage.removeItem(pendingKey) } catch {}
       }
     }
-    const authorizedCheckout = purchasePrice == null
+    const authorizedCheckout = purchase == null
       ? undefined
-      : readerCheckout(purchasePrice, currentPage, signal, async recipient => {
+      : readerCheckout(purchase.sats, currentPage, signal, async recipient => {
         if (pendingKey == null || paymentScope == null || readerPaymentDerivation(recipient, paymentScope.peer) == null) {
           throw new Error('PaperTrade could not confirm the payment recipient. Nothing was sent.')
         }
@@ -1750,6 +1758,7 @@ function Reader (): JSX.Element {
       signal.throwIfAborted()
       setImageUrl(image.src)
       setPageText(image.text)
+      setReceipt(readerReceipt(image.accessMode))
       setMessage('')
       setPaymentApproved(false)
       setPaymentUnconfirmed(false)
@@ -1769,6 +1778,7 @@ function Reader (): JSX.Element {
     }
 
     setImageUrl(null)
+    setReceipt('')
     stopSpeech()
     setPageText('')
     setSpeechMessage('')
@@ -1811,7 +1821,11 @@ function Reader (): JSX.Element {
           setPaymentUnconfirmed(pending)
           setCanRetryPayment(canRecoverOriginal())
           setMessage(pending ? 'We couldn’t confirm access yet.' : 'This page is locked.')
-          if (!pending && chain != null && typeof price === 'number' && Number.isSafeInteger(price) && price > 0) setQuotedPrice({ sats: price, chain })
+          if (!pending && chain != null && typeof price === 'number' && Number.isSafeInteger(price) && price > 0) {
+            const title = typeof locked.title === 'string' ? locked.title.trim() : ''
+            if (pendingKey == null || paymentScope == null) throw new Error('The reader could not verify the seller. Check access again.')
+            setQuotedPrice({ sats: price, chain, title: title === '' ? undefined : title, key: pendingKey, scope: paymentScope })
+          }
           return
         }
       }
@@ -1902,6 +1916,7 @@ function Reader (): JSX.Element {
       readerRequest.current = null
       stopSpeech()
       setImageUrl(null)
+      setReceipt('')
       setPageText('')
       setSpeechMessage('')
       setQuotedPrice(null)
@@ -1936,6 +1951,20 @@ function Reader (): JSX.Element {
         <span>Page {currentPage}</span>
         <button type='button' disabled={isLoading} onClick={() => { void navigate(`/read/${id}/${currentPage + 1}`) }}>Next</button>
       </div>
+      {(showAccessCheck || (imageUrl != null && receipt !== '')) && (
+        <ReaderAccess
+          receipt={imageUrl != null ? receipt : undefined}
+          status={showStatus ? readerStatus : ''}
+          loading={isLoading}
+          quote={quotedPrice}
+          paymentUnconfirmed={paymentUnconfirmed}
+          canRetryPayment={canRetryPayment}
+          checkAccess={() => { void loadPage({ recheckIdentity: true }) }}
+          reviewPurchase={() => { if (quotedPrice != null) void loadPage({ purchase: quotedPrice }) }}
+          retryOriginal={() => { void loadPage({ retryOriginal: true }) }}
+          freePageUrl={readOnlyAccessCheck || !isLoading ? `/read/${id}/1` : undefined}
+        />
+      )}
       {imageUrl != null && (
         <div className='audio-toolbar' aria-label='Audio reader controls'>
           <button type='button' disabled={isLoading || pageText === '' || speechState === 'speaking'} onClick={speakPage}><Play size={18} /> Read aloud</button>
@@ -1947,19 +1976,6 @@ function Reader (): JSX.Element {
       )}
       {speechMessage !== '' && <p className='empty' role='status'>{speechMessage}</p>}
       {!showAccessCheck && showStatus && <p className='empty' role='status'>{readerStatus}</p>}
-      {showAccessCheck && (
-        <ReaderAccess
-          status={showStatus ? readerStatus : ''}
-          loading={isLoading}
-          quote={quotedPrice}
-          paymentUnconfirmed={paymentUnconfirmed}
-          canRetryPayment={canRetryPayment}
-          checkAccess={() => { void loadPage({ recheckIdentity: true }) }}
-          reviewPurchase={sats => { void loadPage({ purchasePrice: sats }) }}
-          retryOriginal={() => { void loadPage({ retryOriginal: true }) }}
-          freePageUrl={readOnlyAccessCheck || !isLoading ? `/read/${id}/1` : undefined}
-        />
-      )}
       <WalletHelp
         message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined}
         inline={readOnlyWalletHelp} onUseStandardWallet={readOnlyWalletHelp && !isLoading
@@ -2877,7 +2893,7 @@ function Help ({ status }: { status: Status | null }): JSX.Element {
   useEffect(() => {
     setClientMeta(`Help | ${appearance.serverName}`, `Answers about reading, sats, wallets, public-domain works, and feedback on ${appearance.serverName}.`)
   }, [appearance.serverName])
-  const price = status?.pricePerPageSats ?? 25
+  const price = listedPagePrice(status)
   return (
     <section className='surface help-surface'>
       <header className='page-head help-head'>
@@ -2897,7 +2913,11 @@ function Help ({ status }: { status: Status | null }): JSX.Element {
         </section>
         <section className='faq-item'>
           <h2>What does "page 1 free" mean?</h2>
-          <p>The first rendered page can be opened without a payment. Page 2 and later pages may ask a compatible wallet to approve a small per-page payment, currently {price} sats per paid page on this server.</p>
+          <p>You can read the first page without paying. {price == null ? 'Check each later page for its price.' : `Each paid page costs ${price}. Review the total in your wallet before paying.`}</p>
+        </section>
+        <section className='faq-item'>
+          <h2>How long can I reread a paid page?</h2>
+          <p>{pageTerms} Rereading costs nothing and doesn’t extend access. If a page is unpublished, you can’t open it until it’s published again. Deleting the publication ends access.</p>
         </section>
         <section className='faq-item'>
           <h2>Why do I need a wallet?</h2>

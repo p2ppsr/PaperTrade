@@ -505,6 +505,12 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+.reader-title,
+.reader-terms {
+  display: block;
+  margin-block: 0.35em;
+}
+
 .reader-access .reader-controls {
   display: flex;
   flex-wrap: wrap;

@@ -1,6 +1,6 @@
-import { HTTPWalletJSON } from '@bsv/sdk'
+import { HTTPWalletJSON, PrivateKey } from '@bsv/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
+import { bindReaderPurchase, DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
 import { readerCheckout } from './readerCheckout'
 
 describe('PaperTrade desktop wallet transport', () => {
@@ -8,6 +8,43 @@ describe('PaperTrade desktop wallet transport', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+  })
+
+  it('binds the SDK spend to the reviewed profile across the HTTP bridge', async () => {
+    const identityKey = PrivateKey.fromRandom().toPublicKey().toString()
+    const sessionToken = 'a'.repeat(64)
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({
+        protocol: 'brc100-wallet-session-v1', identityKey, network: 'testnet', sessionToken, expiresAt: Date.now() + 30000
+      }))
+      .mockResolvedValueOnce(Response.json(denial, { status: 400 }))
+    const client = new ReaderWalletClient(new HTTPWalletJSON('papertrade.example', 'https://localhost:2121', request), 'papertrade.example')
+    const bound = await bindReaderPurchase(client, identityKey, 'testnet')
+    await expect(bound.createAction({ description: 'Unlock PaperTrade page 2' })).rejects.toMatchObject({ code: 'ERR_PERMISSION_DENIED' })
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['https://localhost:2121/walletSession', 'https://localhost:2121/createAction'])
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toMatchObject({ identityKey, network: 'testnet' })
+    expect(new Headers(request.mock.calls[1][1]?.headers).get('X-BSV-Wallet-Session')).toBe(sessionToken)
+  })
+
+  it('gives update guidance when a separate wallet runtime reports unsupported binding', async () => {
+    const client = new ReaderWalletClient('auto', 'papertrade.example')
+    const bind = vi.spyOn(client, 'bindSession').mockRejectedValue({ code: 'WALLET_SESSION_UNSUPPORTED' })
+    const create = vi.spyOn(client, 'createAction')
+    await expect(bindReaderPurchase(client, 'identity', 'testnet')).rejects.toThrow('Update your wallet')
+    expect(bind).toHaveBeenCalledOnce()
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it.each([404, 409, 503, 200])('never falls back to an unbound spend when binding fails with HTTP %i', async status => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({}, { status }))
+      .mockResolvedValueOnce(Response.json({ network: 'mainnet' }))
+    const client = new ReaderWalletClient(new HTTPWalletJSON('papertrade.example', 'https://localhost:2121', request), 'papertrade.example')
+    const identityKey = PrivateKey.fromRandom().toPublicKey().toString()
+    await expect(bindReaderPurchase(client, identityKey, 'mainnet')).rejects.toThrow(status === 404 ? 'Update your wallet' : 'Nothing was sent')
+    expect(request).toHaveBeenCalledOnce()
+    await expect(client.getNetwork({})).resolves.toEqual({ network: 'mainnet' })
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['https://localhost:2121/walletSession', 'https://localhost:2121/getNetwork'])
   })
 
   it('waits for browser consent on the read-only probe and keeps later calls independent', async () => {

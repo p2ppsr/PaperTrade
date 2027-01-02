@@ -1,5 +1,6 @@
 import { AuthFetch, Transaction, Utils, type CreateActionOutput, type WalletInterface } from '@bsv/sdk'
 import { preparePaymentTransport, resolvePaymentTransportLimits } from '@bsv/sdk/auth/utils/paymentTransport'
+import { PAGE_ACCESS_DAYS } from '../shared/readerAccess'
 import type { ReaderChain } from './readerNetwork'
 import { isOriginalReaderPayment, type OriginalReaderPayment } from '../shared/originalReaderPayment'
 
@@ -99,9 +100,10 @@ export async function findOriginalReaderPayment (
   intent: string,
   originator: string
 ): Promise<OriginalReaderPayment | undefined> {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(intent)) return undefined
   const label = `papertrade purchase ${intent}`
   const history = await wallet.listActions({
-    labels: [label], labelQueryMode: 'all', includeLabels: true, limit: 2, seekPermission: false
+    labels: [label], labelQueryMode: 'all', includeLabels: true, limit: 2, seekPermission: true
   }, originator)
   const [action] = history.actions
   if (history.totalActions !== 1 || history.actions.length !== 1 || !action.isOutgoing ||
@@ -196,9 +198,9 @@ export function readerCheckout (
     try {
       result = await create({
         ...args,
-        description: `Unlock PaperTrade page ${pageNumber}`,
+        description: `Unlock PaperTrade page ${pageNumber} for up to ${PAGE_ACCESS_DAYS} days`,
         ...(typeof attempt === 'string' ? { labels: [...(args.labels ?? []), `papertrade purchase ${attempt}`] } : {}),
-        outputs: [{ ...recipient, outputDescription: `PaperTrade page ${pageNumber} purchase` }]
+        outputs: [{ ...recipient, outputDescription: `PaperTrade page ${pageNumber} for up to ${PAGE_ACCESS_DAYS} days` }]
       }, originator)
     } catch (error) {
       // A wallet bridge can return an error from a separate WebView JavaScript realm.

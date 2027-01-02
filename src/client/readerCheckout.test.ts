@@ -7,7 +7,7 @@ import express from 'express'
 import { describe, expect, it, vi } from 'vitest'
 import { clearReaderSession, findOriginalReaderPayment, readerAccessSession, readerAuthFetch, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { checkReaderNetwork, readerWalletIsSwitchingProfiles } from './readerNetwork'
-import { matchingReaderPayment, readerPaymentHeader } from './readerPaymentJournal'
+import { matchingReaderPayment, readerPaymentHeader, requireQuotedPage } from './readerPaymentJournal'
 import { loadMinedTerraPayment, recoverOriginalReaderPayment } from '../server/originalReaderPayment'
 
 const requestedPayment = {
@@ -384,6 +384,8 @@ describe('Reader checkout', () => {
     await expect(approve(create)(requestedPayment)).rejects.toThrow('Native bridge closed')
     expect(writePayment).not.toHaveBeenCalled()
     expect(await findOriginalReaderPayment(wallet, 'another-attempt', 'localhost')).toBeUndefined()
+    expect(listActions).not.toHaveBeenCalled()
+    expect(await findOriginalReaderPayment(wallet, '1b541c4a-daca-4495-bc7f-5168da8f2c2e', 'localhost')).toBeUndefined()
     const input = { txid, derivationPrefix: prefix, derivationSuffix: suffix }
     expect(await recoverOriginalReaderPayment(merchant, getBeef, profile, 25, { ...input, derivationPrefix: suffix })).toBeUndefined()
     expect(getBeef).not.toHaveBeenCalled()
@@ -420,7 +422,7 @@ describe('Reader checkout', () => {
       expect((await retryReaderPayment(url, wallet, scope, header, signal)).status).toBe(200)
       expect((await retryReaderPayment(url, wallet, scope, header, signal)).status).toBe(200)
       expect(received).toBe(header)
-      expect(listActions).toHaveBeenLastCalledWith(expect.objectContaining({ seekPermission: false, labels: [label] }), 'localhost')
+      expect(listActions).toHaveBeenLastCalledWith({ seekPermission: true, labels: [label], labelQueryMode: 'all', includeLabels: true, limit: 2 }, 'localhost')
       expect(create).toHaveBeenCalledOnce()
     } finally {
       server.closeAllConnections()
@@ -428,6 +430,18 @@ describe('Reader checkout', () => {
         server.close(error => error == null ? resolve() : reject(error))
       })
     }
+  })
+
+  it('refuses a stale quote before a purchase even when the wallet emits no change event', () => {
+    const scope = { chain: 'ttn' as const, peer: 'merchant', origin: 'https://papertrade.test' }
+    const quote = { key: 'book:2:first-profile', scope }
+    expect(() => requireQuotedPage(quote, quote.key, scope)).not.toThrow()
+    expect(() => requireQuotedPage(quote, 'book:2:other-profile', scope)).toThrow('Nothing was sent')
+    expect(() => requireQuotedPage(quote, 'book:4:first-profile', scope)).toThrow('Nothing was sent')
+    expect(() => requireQuotedPage(quote, quote.key, { ...scope, chain: 'main' })).toThrow('Nothing was sent')
+    expect(() => requireQuotedPage(quote, quote.key, { ...scope, peer: 'other' })).toThrow('Nothing was sent')
+    expect(() => requireQuotedPage(quote, quote.key, { ...scope, origin: 'https://other.test' })).toThrow('Nothing was sent')
+    expect(() => requireQuotedPage(quote, quote.key)).toThrow('Nothing was sent')
   })
 
   it('authorizes the quoted amount once even if checkout creates a new client', async () => {
@@ -448,8 +462,8 @@ describe('Reader checkout', () => {
     expect(create).toHaveBeenCalledTimes(1)
     expect(create).toHaveBeenCalledWith({
       ...original,
-      description: 'Unlock PaperTrade page 2',
-      outputs: [{ ...original.outputs[0], outputDescription: 'PaperTrade page 2 purchase' }]
+      description: 'Unlock PaperTrade page 2 for up to 30 days',
+      outputs: [{ ...original.outputs[0], outputDescription: 'PaperTrade page 2 for up to 30 days' }]
     }, 'papertrade.example')
     expect(started).toHaveBeenCalledTimes(1)
   })
