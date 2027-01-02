@@ -576,7 +576,13 @@ describe('Reader checkout', () => {
     }
   )
 
-  it.each([{}, { code: 1 }, { code: 1, permissionDenied: false }, { code: 1, permissionDenied: 'true' }])(
+  it.each([
+    {}, { code: 1 }, { code: 1, permissionDenied: false }, { code: 1, permissionDenied: 'true' },
+    { code: 'ERR_PERMISSION_DENIED', txid: 'f'.repeat(64) },
+    { permissionDenied: true, tx: [1] },
+    { code: 'ERR_PERMISSION_DENIED', sendWithResults: [] },
+    { code: 'ERR_PERMISSION_DENIED', retryable: true }
+  ])(
     'keeps the original attempt when failure could have happened after sending (%j)', async (fields) => {
       const unknown = Object.assign(new Error('Permission denied.'), fields)
       const create = vi.fn().mockRejectedValue(unknown)

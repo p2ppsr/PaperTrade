@@ -127,8 +127,15 @@ describe('PaperTrade desktop wallet transport', () => {
     else await expect(result).rejects.not.toMatchObject({ code: 'ERR_PERMISSION_DENIED' })
   })
 
-  it('retains the original purchase when an HTTP denial is retryable or cannot be inspected', async () => {
-    for (const body of [{ ...denial, retryable: true }, { ...denial, extra: 'x'.repeat(4096) }]) {
+  it('retains the original purchase when an HTTP error is ambiguous', async () => {
+    for (const body of [
+      { ...denial, retryable: true },
+      { ...denial, extra: 'x'.repeat(4096) },
+      { ...denial, txid: 'b'.repeat(64) },
+      { ...denial, tx: [1] },
+      { ...denial, signableTransaction: {} },
+      { isError: true, code: 7, totalSatoshisNeeded: 30, moreSatoshisNeeded: 5, txid: 'b'.repeat(64) }
+    ]) {
       const request: typeof fetch = async () => Response.json(body, { status: 400 })
       const client = new ReaderWalletClient(new HTTPWalletJSON('papertrade.example', 'https://localhost:2121', request), 'papertrade.example')
       const cancel = vi.fn()

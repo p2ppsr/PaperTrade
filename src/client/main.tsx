@@ -938,9 +938,9 @@ function isWalletHelpMessage (message: string): boolean {
     lower.includes('authenticate')
 }
 
-function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet }: {
+function WalletHelp ({ message, inline = false, recovering = false, onUseStandardWallet }: {
   message: string
-  freePageUrl?: string
+  recovering?: boolean
   inline?: boolean
   onUseStandardWallet?: () => void
 }): JSX.Element | null {
@@ -957,14 +957,15 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
   const hasWallet = hasResponsiveWallet()
   const externalMac = !hasWallet && usesExternalMacWallet()
   const macSetup = externalMac && <MacWalletSetup reader={inline} />
-  const walletOptions = !hasWallet && <WalletDownloads device={window.navigator} />
+  const walletOptions = !hasWallet && !recovering && <WalletDownloads device={window.navigator} />
   if (inline) {
     return (
       <details className='page-text'>
         <summary>Wallet help</summary>
-        {hasWallet && <p>Sign in with the wallet profile you used for this page. Review any request in your wallet.</p>}
+        {recovering && <p>Use the same browser and wallet profile you used for the purchase. Check access for free.</p>}
+        {hasWallet && !recovering && <p>Sign in with the wallet profile you used for this page. Review any request in your wallet.</p>}
         {macSetup}
-        {!hasWallet && !externalMac && <p>Open your wallet or use its built-in browser to check access for free.</p>}
+        {!hasWallet && !externalMac && !recovering && <p>Open your wallet or use its built-in browser to check access for free.</p>}
         {walletOptions}
         {onUseStandardWallet != null && (
           <button className='button secondary' type='button' onClick={onUseStandardWallet}>Use standard wallet connection</button>
@@ -988,7 +989,6 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
         {macSetup}
         {walletOptions}
         <div className='wallet-actions'>
-          {freePageUrl != null && <Link className='button secondary' to={freePageUrl}><BookOpen size={18} /> Read page 1 free</Link>}
           <button type='button' onClick={() => window.location.reload()}><RefreshCw size={18} /> Retry</button>
         </div>
         <p className='hint'>Diagnostic ID: {sessionId()}</p>
@@ -1526,7 +1526,7 @@ function Reader (): JSX.Element {
   const [imageUrl, setImageUrl] = useState<string | null>(null)
   const [message, setMessage] = useState('Loading page...')
   const [isLoading, setIsLoading] = useState(true)
-  const [readOnlyAccessCheck, setReadOnlyAccessCheck] = useState(true)
+  const [canLeaveReader, setCanLeaveReader] = useState(true)
   const [quotedPrice, setQuotedPrice] = useState<(PageOffer & QuotedPage) | null>(null)
   const [receipt, setReceipt] = useState('')
   const [paymentApproved, setPaymentApproved] = useState(false)
@@ -1715,7 +1715,9 @@ function Reader (): JSX.Element {
     setPaymentUnconfirmed(false)
     setCanRetryPayment(false)
     setReadOnlyWalletHelp(false)
-    setReadOnlyAccessCheck(!buying && retryOriginal !== true)
+    // Checking or delivering an existing receipt cannot start a new purchase.
+    // Leaving aborts the request and keeps unconfirmed evidence for next time.
+    setCanLeaveReader(!buying)
     setMessage(currentPage === 1 ? 'Loading page…' : buying ? 'Waiting for your wallet…' : retryOriginal === true ? 'Checking the original payment…' : 'Checking access…')
     setIsLoading(true)
     try {
@@ -1875,19 +1877,18 @@ function Reader (): JSX.Element {
 
   const showAccessCheck = currentPage > 1 && imageUrl == null
   const readerStatus = paymentApproved ? 'Payment approved. Checking page access…' : message
-  const showStatus = readerStatus !== '' && (paymentApproved || readOnlyWalletHelp || !isWalletHelpMessage(readerStatus))
 
   return (
     <section className='reader'>
       <div className='reader-toolbar'>
-        <button type='button' disabled={isLoading && !readOnlyAccessCheck} onClick={() => { void navigate(`/read/${id}/${Math.max(1, currentPage - 1)}`) }}>Previous</button>
+        <button type='button' disabled={isLoading && !canLeaveReader} onClick={() => { void navigate(`/read/${id}/${Math.max(1, currentPage - 1)}`) }}>Previous</button>
         <span>Page {currentPage}</span>
         <button type='button' disabled={isLoading} onClick={() => { void navigate(`/read/${id}/${currentPage + 1}`) }}>Next</button>
       </div>
       {(showAccessCheck || (imageUrl != null && receipt !== '')) && (
         <ReaderAccess
           receipt={imageUrl != null ? receipt : undefined}
-          status={showStatus ? readerStatus : ''}
+          status={readerStatus}
           loading={isLoading}
           quote={quotedPrice}
           paymentUnconfirmed={paymentUnconfirmed}
@@ -1895,7 +1896,7 @@ function Reader (): JSX.Element {
           checkAccess={() => { void loadPage({ recheckIdentity: true }) }}
           reviewPurchase={() => { if (quotedPrice != null) void loadPage({ purchase: quotedPrice }) }}
           retryOriginal={() => { void loadPage({ retryOriginal: true }) }}
-          freePageUrl={readOnlyAccessCheck || !isLoading ? `/read/${id}/1` : undefined}
+          freePageUrl={canLeaveReader || !isLoading ? `/read/${id}/1` : undefined}
         />
       )}
       {imageUrl != null && (
@@ -1908,13 +1909,15 @@ function Reader (): JSX.Element {
         </div>
       )}
       {speechMessage !== '' && <p className='empty' role='status'>{speechMessage}</p>}
-      {!showAccessCheck && showStatus && <p className='empty' role='status'>{readerStatus}</p>}
-      <WalletHelp
-        message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined}
-        inline={readOnlyWalletHelp} onUseStandardWallet={readOnlyWalletHelp && !isLoading
-          ? () => { void loadPage({ standardWallet: true }) }
-          : undefined}
-      />
+      {!showAccessCheck && readerStatus !== '' && <p className='empty' role='status'>{readerStatus}</p>}
+      {readOnlyWalletHelp && (
+        <WalletHelp
+          message={message} inline recovering={paymentUnconfirmed}
+          onUseStandardWallet={!isLoading && !paymentUnconfirmed
+            ? () => { void loadPage({ standardWallet: true }) }
+            : undefined}
+        />
+      )}
       {imageUrl != null && <img className='page-image' src={imageUrl} alt={`Rendered page ${currentPage}`} />}
       {pageText !== '' && <details className='page-text'><summary>Accessible page text</summary><p>{pageText}</p></details>}
     </section>
@@ -2844,6 +2847,10 @@ function Help ({ status }: { status: Status | null }): JSX.Element {
         <section className='faq-item'>
           <h2>Why do I need a wallet?</h2>
           <p>Your wallet lets PaperTrade recognize pages you bought. Checking access is free. For a new purchase, review the total in your wallet. If asked to update, use the latest version so payment stays with the profile you chose.</p>
+        </section>
+        <section className='faq-item'>
+          <h2>What if I paid and the page didn’t open?</h2>
+          <p>Use the original browser and wallet profile. Select <strong>Check access</strong> for free. If offered, <strong>Retry original delivery</strong> uses the saved payment without a second charge. If the page stays locked, use Feedback for help before paying again.</p>
         </section>
         <section className='faq-item'>
           <h2>Are the library books real public-domain works?</h2>

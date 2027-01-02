@@ -1,4 +1,5 @@
 import { HTTPWalletJSON, WalletClient, WalletSessionUnsupportedError } from '@bsv/sdk'
+import { hasWalletActionEvidence } from './walletCompatibility'
 
 const LOCAL_WALLET = 'https://localhost:2121'
 const DESKTOP_CONNECTION_TIMEOUT_MS = 20_000
@@ -114,13 +115,15 @@ export class ReaderWalletClient extends WalletClient {
       }
       if (input === `${LOCAL_WALLET}/createAction` && response.status === 400) {
         const body = await desktopErrorBody(response)
-        if (isExplicitDesktopDenial(body)) {
+        const code: unknown = body?.code
+        const mixed = hasWalletActionEvidence(body) && (code === 'ERR_PERMISSION_DENIED' || code === 7)
+        if (!mixed && isExplicitDesktopDenial(body)) {
           void response.body?.cancel().catch(() => {})
           throw Object.assign(new Error('The user has denied the request for permission.'), { code: 'ERR_PERMISSION_DENIED' })
         }
         // SDK 4.6 preserves plain HTTP error codes. A retryable or unreadable
         // denial is not proof that no payment was created: keep its checkpoint.
-        if (body == null || Object.getOwnPropertyDescriptor(body, 'code')?.value === 'ERR_PERMISSION_DENIED') {
+        if (mixed || body == null || code === 'ERR_PERMISSION_DENIED') {
           void response.body?.cancel().catch(() => {})
           throw new Error('The wallet did not confirm this payment. Check access for the original payment before trying again.')
         }
