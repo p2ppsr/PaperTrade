@@ -5,7 +5,7 @@ import { createPaymentMiddleware } from '@bsv/payment-express-middleware'
 import { LockingScript, MerklePath, P2PKH, PrivateKey, ProtoWallet, PublicKey, Transaction, UnlockingScript, Utils, WalletWireProcessor, WalletWireTransceiver, createNonce, type WalletInterface } from '@bsv/sdk'
 import express from 'express'
 import { describe, expect, it, vi } from 'vitest'
-import { clearReaderSession, dispatchReaderAction, findOriginalReaderPayment, readerAccessSession, readerAuthFetch, readerAccessWasDeclined, readerCheckFailure, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, dispatchReaderAction, findOriginalReaderPayment, readerAccessSession, readerAuthFetch, readerAccessWasDeclined, readerCheckFailure, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment, walletFailureReason } from './readerCheckout'
 import { checkReaderNetwork, readerWalletIsSwitchingProfiles } from './readerNetwork'
 import { matchingReaderPayment, readerPaymentHeader, requireQuotedPage } from './readerPaymentJournal'
 import { loadMinedTerraPayment, recoverOriginalReaderPayment } from '../server/originalReaderPayment'
@@ -16,6 +16,22 @@ const requestedPayment = {
 }
 
 describe('Reader checkout', () => {
+  it('keeps provider text out of diagnostics and distinguishes an interrupted original receipt lookup', async () => {
+    const denial = { code: 'ERR_PERMISSION_DENIED', message: 'Private wallet detail' }
+    expect(walletFailureReason(denial)).toBe('permission_not_granted')
+    expect(walletFailureReason({ ...denial, txid: 'a'.repeat(64) })).toBe('action_unconfirmed')
+    expect(walletFailureReason(new Error('Private wallet detail'))).toBe('request_failed')
+    const abort = new DOMException('Private wallet detail', 'AbortError')
+    const listActions = vi.fn().mockRejectedValue(abort)
+    const error = await findOriginalReaderPayment({ listActions }, '6f2e4d28-51ac-49cf-bd1b-9b66d43a8518', 'papertrade.example')
+      .catch((error: unknown) => error)
+    expect(listActions).toHaveBeenCalledOnce()
+    expect(walletFailureReason(error)).toBe('request_interrupted')
+    expect(readerCheckFailure(error, true)).toEqual({
+      reason: 'access_incomplete', message: 'We couldn’t confirm access yet. Don’t pay again.'
+    })
+  })
+
   it('uses neutral guidance when Wallet Wire masks the reason a free check ended', async () => {
     const denial = Object.assign(new Error('The user has denied the request for permission.'), { code: 'ERR_PERMISSION_DENIED' })
     for (const cause of [denial, new Error('Unrelated wallet error')]) {

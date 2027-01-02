@@ -72,29 +72,36 @@ export function readerAccessWasDeclined (error: unknown): boolean {
   return typeof message === 'string' && /^the user has denied the request for permission\.?$/i.test(message.trim())
 }
 
-// Only for free access checks. Wallet Wire can return the same unknown error
-// for a declined permission and an unrelated failure. Neither settles a payment.
-export function readerCheckFailure (error: unknown, pending: boolean): { reason: string, message: string } | undefined {
+// The bridge may include arbitrary text in an error. Only send a bounded
+// reason to diagnostics. Never use this classification to settle a payment.
+export function walletFailureReason (error: unknown): string {
   const field = (key: string): unknown => error != null && typeof error === 'object'
     ? Object.getOwnPropertyDescriptor(error, key)?.value
     : undefined
   const text = typeof error === 'string' ? error : field('message')
+  if (hasWalletActionEvidence(error)) return 'action_unconfirmed'
+  if (readerAccessWasDeclined(error)) return 'permission_not_granted'
+  if (field('name') === 'AbortError' || (error instanceof DOMException && error.name === 'AbortError')) return 'request_interrupted'
+  // Wire reports the same error for an ungranted permission and unrelated failures.
+  if (text === 'Wallet operation failed') return 'wallet_unknown_error'
+  if (typeof text === 'string') {
+    if (/^no wallet available\b/i.test(text)) return 'wallet_unavailable'
+    if (text === 'Timed out waiting for authenticated response.' || /^(?:React Native |XDM )?wallet (?:request |response |connection )?timed out\.?$/i.test(text)) return 'wallet_response_timeout'
+  }
+  return 'request_failed'
+}
+
+export function readerCheckFailure (error: unknown, pending: boolean): { reason: string, message: string } | undefined {
   const result = (reason: string, message: string): { reason: string, message: string } => ({
     reason,
     message: pending ? 'We couldn’t confirm access yet. Don’t pay again.' : message
   })
-  if (readerAccessWasDeclined(error)) {
-    return result('access_not_granted', 'Reading access wasn’t granted. You can check again for free.')
-  }
-  if (text === 'Wallet operation failed' || field('name') === 'AbortError' || (error instanceof DOMException && error.name === 'AbortError')) {
-    return result('access_incomplete', 'The access check didn’t finish. You can check again for free.')
-  }
-  if (typeof text !== 'string') return
-  if (/^no wallet available\b/i.test(text)) {
-    return result('wallet_unavailable', 'Couldn’t connect to your wallet. Open it and finish any browser prompt, then check again for free.')
-  }
-  if (text === 'Timed out waiting for authenticated response.' || /^(?:React Native |XDM )?wallet (?:request |response |connection )?timed out\.?$/i.test(text)) {
-    return result('wallet_response_timeout', 'Your wallet took too long to respond. Finish any open wallet request, then check again for free.')
+  switch (walletFailureReason(error)) {
+    case 'permission_not_granted': return result('access_not_granted', 'Reading access wasn’t granted. You can check again for free.')
+    case 'request_interrupted':
+    case 'wallet_unknown_error': return result('access_incomplete', 'The access check didn’t finish. You can check again for free.')
+    case 'wallet_unavailable': return result('wallet_unavailable', 'Couldn’t connect to your wallet. Open it and finish any browser prompt, then check again for free.')
+    case 'wallet_response_timeout': return result('wallet_response_timeout', 'Your wallet took too long to respond. Finish any open wallet request, then check again for free.')
   }
 }
 
