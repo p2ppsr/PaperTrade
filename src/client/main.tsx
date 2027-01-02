@@ -964,7 +964,7 @@ function WalletHelp ({ message, inline = false, recovering = false, onUseStandar
         <summary>Wallet help</summary>
         <p>Already paid? Use the same browser and wallet profile you used for this page.</p>
         {macSetup}
-        {!hasWallet && !externalMac && !recovering && <p>Open your wallet or use its built-in browser to check access for free.</p>}
+        {!hasWallet && !externalMac && !recovering && <p>First visit? Open your wallet or its browser to check access for free.</p>}
         {walletOptions}
         {onUseStandardWallet != null && (
           <>
