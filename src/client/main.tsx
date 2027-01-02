@@ -35,7 +35,7 @@ import {
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, readerWalletNeedsSignIn, type ReaderChain } from './readerNetwork'
-import { clearReaderSession, readerAccessSession, readerAccessWasDeclined, readerAuthFetch, readerCheckout, ReaderPaymentDeclinedError, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, dispatchReaderAction, readerAccessSession, readerAccessWasDeclined, readerAuthFetch, readerCheckout, ReaderPaymentDeclinedError, ReaderReceiptDeclinedError, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
 import { bindReaderPurchase, DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
 import {
@@ -315,7 +315,7 @@ function summarizeWalletResult (result: unknown): Record<string, unknown> {
   })
 }
 
-function instrumentWalletForTelemetry<T extends WalletClient> (wallet: T): T {
+function instrumentWalletForTelemetry<T extends WalletClient> (wallet: T, purchaseSignal?: AbortSignal): T {
   const instrumented = new Proxy(wallet as unknown as Record<string, unknown>, {
     get (target, property, receiver) {
       const value = Reflect.get(target, property, receiver)
@@ -330,10 +330,16 @@ function instrumentWalletForTelemetry<T extends WalletClient> (wallet: T): T {
           }
         })
         try {
-          if (property === 'createAction' || property === 'signAction') {
-            await assertPaperTradeWalletNetwork(await readPaperTradeServerChain(), wallet)
+          const check = async (): Promise<void> => {
+            await assertPaperTradeWalletNetwork(await readPaperTradeServerChain(purchaseSignal), wallet)
           }
-          const rawResult = await value.apply(target, args)
+          let rawResult: unknown
+          if (property === 'createAction' && purchaseSignal != null) {
+            rawResult = await dispatchReaderAction(check, async () => value.apply(target, args), purchaseSignal)
+          } else {
+            if (property === 'createAction' || property === 'signAction') await check()
+            rawResult = await value.apply(target, args)
+          }
           const result = normalizeWalletResult(property, rawResult)
           if (property === 'getNetwork' || property === 'getPublicKey') responsiveWallets.add(instrumented)
           postTelemetry('wallet.method_finished', 'info', {
@@ -686,7 +692,7 @@ async function pageFetch (
     return { chain, response: await fetchReaderVisitPage(pageUrl, visit, signal) }
   }
   const wallet = purchase
-    ? instrumentWalletForTelemetry(await bindReaderPurchase(currentWallet, identity, chain === 'main' ? 'mainnet' : 'testnet'))
+    ? instrumentWalletForTelemetry(await bindReaderPurchase(currentWallet, identity, chain === 'main' ? 'mainnet' : 'testnet'), signal)
     : currentWallet
   signal.throwIfAborted()
   const response = await authFetch(purchase ? pageUrl : `${pageUrl}&purchase=check`,
@@ -1843,6 +1849,11 @@ function Reader (): JSX.Element {
       }
       const pending = currentPage > 1 && paymentPending()
       setPaymentUnconfirmed(pending)
+      if (err instanceof ReaderReceiptDeclinedError) {
+        setCanRetryPayment(canRecoverOriginal())
+        setMessage(err.message)
+        return
+      }
       if (readerWalletNeedsSignIn(err)) {
         clearReaderConnections()
         setReadOnlyWalletHelp(true)
