@@ -25,6 +25,35 @@ export class ReaderPaymentDeclinedError extends Error {
   }
 }
 
+class ReaderDispatchBlocked extends Error {
+  constructor (readonly reason: unknown) {
+    super('The wallet could not be verified.')
+  }
+}
+
+// This marker is local to the reader. An error code from the wallet cannot
+// establish that signing never started, even for a rejected session.
+export async function dispatchReaderAction<T> (
+  check: () => Promise<void>,
+  dispatch: () => Promise<T>,
+  signal: AbortSignal
+): Promise<T> {
+  try {
+    signal.throwIfAborted()
+    await check()
+    signal.throwIfAborted()
+  } catch (error) {
+    throw new ReaderDispatchBlocked(error)
+  }
+  return await dispatch()
+}
+
+export class ReaderReceiptDeclinedError extends Error {
+  constructor () {
+    super('The receipt check was declined. Don’t pay again.')
+  }
+}
+
 function explicitWalletDenial (error: unknown): boolean {
   return error != null && typeof error === 'object' && (
     Object.getOwnPropertyDescriptor(error, 'code')?.value === 'ERR_PERMISSION_DENIED' ||
@@ -104,7 +133,10 @@ export async function findOriginalReaderPayment (
   const label = `papertrade purchase ${intent}`
   const history = await wallet.listActions({
     labels: [label], labelQueryMode: 'all', includeLabels: true, limit: 2, seekPermission: true
-  }, originator)
+  }, originator).catch(error => {
+    if (readerAccessWasDeclined(error)) throw new ReaderReceiptDeclinedError()
+    throw error
+  })
   const [action] = history.actions
   if (history.totalActions !== 1 || history.actions.length !== 1 || !action.isOutgoing ||
       !['completed', 'unproven', 'sending'].includes(action.status) || action.labels?.includes(label) !== true) return undefined
@@ -181,7 +213,12 @@ export function readerCheckout (
         throw new Error('PaperTrade could not confirm the original prepared payment.')
       }
       submitted = true
-      return await create(args, originator)
+      try {
+        return await create(args, originator)
+      } catch (error) {
+        // Keep the already signed transaction available for recovery.
+        throw error instanceof ReaderDispatchBlocked ? error.reason : error
+      }
     }
     if (requested) throw new Error('This page already has a payment request.')
     const [recipient] = args.outputs ?? []
@@ -203,6 +240,10 @@ export function readerCheckout (
         outputs: [{ ...recipient, outputDescription: `PaperTrade page ${pageNumber} for up to ${PAGE_ACCESS_DAYS} days` }]
       }, originator)
     } catch (error) {
+      if (error instanceof ReaderDispatchBlocked) {
+        await cancelPayment()
+        throw new Error('Couldn’t verify your wallet. Nothing was sent. Check access again.')
+      }
       // A wallet bridge can return an error from a separate WebView JavaScript realm.
       if (explicitWalletDenial(error)) {
         await cancelPayment()

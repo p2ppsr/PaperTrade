@@ -5,7 +5,7 @@ import { createPaymentMiddleware } from '@bsv/payment-express-middleware'
 import { LockingScript, MerklePath, P2PKH, PrivateKey, ProtoWallet, PublicKey, Transaction, UnlockingScript, Utils, createNonce, type WalletInterface } from '@bsv/sdk'
 import express from 'express'
 import { describe, expect, it, vi } from 'vitest'
-import { clearReaderSession, findOriginalReaderPayment, readerAccessSession, readerAuthFetch, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, dispatchReaderAction, findOriginalReaderPayment, readerAccessSession, readerAuthFetch, readerAccessWasDeclined, readerCheckout, ReaderPaymentDeclinedError, readerWallet, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { checkReaderNetwork, readerWalletIsSwitchingProfiles } from './readerNetwork'
 import { matchingReaderPayment, readerPaymentHeader, requireQuotedPage } from './readerPaymentJournal'
 import { loadMinedTerraPayment, recoverOriginalReaderPayment } from '../server/originalReaderPayment'
@@ -442,6 +442,70 @@ describe('Reader checkout', () => {
     expect(() => requireQuotedPage(quote, quote.key, { ...scope, peer: 'other' })).toThrow('Nothing was sent')
     expect(() => requireQuotedPage(quote, quote.key, { ...scope, origin: 'https://other.test' })).toThrow('Nothing was sent')
     expect(() => requireQuotedPage(quote, quote.key)).toThrow('Nothing was sent')
+  })
+
+  it('clears only an unsubmitted purchase if the final network guard fails after reservation', async () => {
+    const cancel = vi.fn()
+    const reserve = vi.fn().mockReturnValue('original')
+    const create = vi.fn()
+    const signal = new AbortController().signal
+    const authorize = readerCheckout(25, 2, signal, reserve, cancel)
+    const check = vi.fn().mockRejectedValue(new Error('Wallet profile changed.'))
+    const checkout = authorize(async args => await dispatchReaderAction(check, async () => create(args), signal))
+    await expect(checkout(requestedPayment)).rejects.toThrow('Nothing was sent')
+    expect(reserve).toHaveBeenCalledBefore(check)
+    expect(create).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('releases the unused reservation when leaving the page during the last check', async () => {
+    const controller = new AbortController()
+    const cancel = vi.fn()
+    const create = vi.fn()
+    const authorize = readerCheckout(25, 2, controller.signal, () => 'original', cancel)
+    const check = async (): Promise<void> => { controller.abort() }
+    const checkout = authorize(async args => await dispatchReaderAction(check, async () => create(args), controller.signal))
+    await expect(checkout(requestedPayment)).rejects.toThrow('Nothing was sent')
+    expect(create).not.toHaveBeenCalled()
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('keeps an ambiguous attempt even when the wallet reports a profile change', async () => {
+    const cancel = vi.fn()
+    const signal = new AbortController().signal
+    const authorize = readerCheckout(25, 2, signal, () => 'original', cancel)
+    const error = Object.assign(new Error('Wallet profile changed.'), { code: 'WALLET_SESSION_CHANGED' })
+    const create = vi.fn().mockRejectedValue(error)
+    const checkout = authorize(async args => await dispatchReaderAction(async () => {}, async () => create(args), signal))
+    await expect(checkout(requestedPayment)).rejects.toBe(error)
+    expect(create).toHaveBeenCalledOnce()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('retains the signed original when the submission guard fails', async () => {
+    const transaction = new Transaction()
+    transaction.addOutput({ satoshis: 25, lockingScript: new P2PKH().lock(PrivateKey.fromRandom().toPublicKey().toAddress()) })
+    const tx = transaction.toAtomicBEEF()
+    const txid = transaction.id('hex')
+    const cancel = vi.fn()
+    const save = vi.fn()
+    const signal = new AbortController().signal
+    const authorize = readerCheckout(25, 2, signal, () => 'original', cancel, vi.fn(), save)
+    const check = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new Error('Wallet profile changed.'))
+    const create = vi.fn().mockResolvedValueOnce({ tx, txid })
+    const checkout = authorize(async args => await dispatchReaderAction(check, async () => create(args), signal))
+    await checkout({ ...requestedPayment, options: { noSend: true } })
+    await expect(checkout({ description: 'Submit prepared payment', options: { sendWith: [txid] } })).rejects.toThrow('Wallet profile changed.')
+    expect(save).toHaveBeenCalledOnce()
+    expect(create).toHaveBeenCalledOnce()
+    expect(cancel).not.toHaveBeenCalled()
+  })
+
+  it('explains a declined original receipt lookup without implying a declined payment', async () => {
+    const listActions = vi.fn().mockRejectedValue({ code: 'ERR_PERMISSION_DENIED' })
+    await expect(findOriginalReaderPayment({ listActions }, '5d0c3c44-0b3f-4b1a-94b4-000000000001', 'reader'))
+      .rejects.toThrow('The receipt check was declined. Don’t pay again.')
+    expect(listActions).toHaveBeenCalledOnce()
   })
 
   it('authorizes the quoted amount once even if checkout creates a new client', async () => {
