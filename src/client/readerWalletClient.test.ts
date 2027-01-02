@@ -26,6 +26,15 @@ describe('PaperTrade desktop wallet transport', () => {
     expect(new Headers(request.mock.calls[1][1]?.headers).get('X-BSV-Wallet-Session')).toBe(sessionToken)
   })
 
+  it('gives update guidance when a separate wallet runtime reports unsupported binding', async () => {
+    const client = new ReaderWalletClient('auto', 'papertrade.example')
+    const bind = vi.spyOn(client, 'bindSession').mockRejectedValue({ code: 'WALLET_SESSION_UNSUPPORTED' })
+    const create = vi.spyOn(client, 'createAction')
+    await expect(bindReaderPurchase(client, 'identity', 'testnet')).rejects.toThrow('Update your wallet')
+    expect(bind).toHaveBeenCalledOnce()
+    expect(create).not.toHaveBeenCalled()
+  })
+
   it.each([404, 409, 503, 200])('never falls back to an unbound spend when binding fails with HTTP %i', async status => {
     const request = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json({}, { status }))

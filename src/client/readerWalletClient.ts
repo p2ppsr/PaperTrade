@@ -16,7 +16,8 @@ export async function bindReaderPurchase (
   try {
     return await wallet.bindSession({ identityKey, network })
   } catch (error) {
-    if (error instanceof WalletSessionUnsupportedError) {
+    const code = error != null && typeof error === 'object' ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined
+    if (error instanceof WalletSessionUnsupportedError || code === 'WALLET_SESSION_UNSUPPORTED') {
       throw new Error('Update your wallet to buy a page with this profile. Nothing was sent. You can still read pages you already bought.')
     }
     throw new Error('Couldn’t verify your wallet profile. Nothing was sent. Check access again.')
