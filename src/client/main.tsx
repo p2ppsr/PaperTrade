@@ -2,8 +2,9 @@ import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useStat
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { AuthFetch, Hash, Utils, type WalletClient } from '@bsv/sdk'
-import { Activity, BookOpen, Check, ExternalLink, FileText, Github, HelpCircle, Home, Image, Info, Library, MessageCircle, Monitor, Palette, Pause, Play, RefreshCw, Search, Settings, Share2, SlidersHorizontal, Smartphone, Square, Upload, User, Volume2, X } from 'lucide-react'
+import { Activity, BookOpen, Check, FileText, Github, HelpCircle, Home, Image, Info, Library, MessageCircle, Palette, Pause, Play, RefreshCw, Search, Settings, Share2, SlidersHorizontal, Smartphone, Square, Upload, User, Volume2, X } from 'lucide-react'
 import './styles.css'
+import { isDesktopMac, MacWalletSetup, WalletDownloads } from './WalletSetup'
 import { listedPagePrice, pageTerms, ReaderAccess, readerReceipt, type PageOffer } from './ReaderAccessView'
 import {
   buildUsercomFeedback,
@@ -182,11 +183,6 @@ const WALLET_ORIGINATOR = (import.meta as any).env?.VITE_WALLET_ORIGINATOR ?? wi
 const WALLET_SUBSTRATE_OVERRIDE = (import.meta as any).env?.VITE_WALLET_SUBSTRATE as string | undefined
 const APP_RELEASE = (import.meta as any).env?.VITE_APP_VERSION ?? 'browser'
 const TELEMETRY_ENDPOINT = `${API}/telemetry`
-const GET_METANET_DOWNLOADS_URL = 'https://getmetanet.com/downloads'
-const METANET_EXPLORER_IOS_URL = 'https://apps.apple.com/us/app/metanet-explorer/id6752445658'
-const METANET_EXPLORER_ANDROID_URL = 'https://play.google.com/store/apps/details?id=app.metanet.explorer'
-const BSV_BROWSER_ANDROID_URL = 'https://play.google.com/store/apps/details?id=org.bsvassociation.browser'
-const BSV_BROWSER_URL = 'https://desktop.bsvb.tech/'
 const PAPERTRADE_GITHUB_URL = 'https://github.com/p2ppsr/PaperTrade'
 let activeWalletRequestContext: Record<string, unknown> = {}
 let activeWalletRequestContextToken = 0
@@ -259,13 +255,6 @@ const DEFAULT_APPEARANCE: Appearance = {
   logoUrl: null,
   iconUrl: null,
   ogImageUrl: null
-}
-
-interface WalletOption {
-  label: string
-  description: string
-  href: string
-  icon: 'phone' | 'desktop'
 }
 
 function resetWalletClients (reason: string): void {
@@ -384,8 +373,7 @@ function hasEmbeddedWalletBridge (): boolean {
 }
 
 function usesExternalMacWallet (): boolean {
-  return getWalletSubstrate() === 'auto' && /Macintosh/i.test(window.navigator.userAgent) &&
-    window.navigator.maxTouchPoints < 2
+  return getWalletSubstrate() === 'auto' && isDesktopMac(window.navigator)
 }
 
 function hasResponsiveWallet (): boolean {
@@ -950,52 +938,9 @@ function isWalletHelpMessage (message: string): boolean {
     lower.includes('authenticate')
 }
 
-function platformWalletOptions (): WalletOption[] {
-  const ua = window.navigator.userAgent.toLowerCase()
-  const isIOS = /iphone|ipad|ipod/.test(ua)
-  const isAndroid = ua.includes('android')
-  const mobileOptions: WalletOption[] = [
-    {
-      label: 'Metanet Explorer for iOS',
-      description: 'Best choice on iPhone and iPad. Browse PaperTrade inside the app and approve page payments there.',
-      href: METANET_EXPLORER_IOS_URL,
-      icon: 'phone'
-    },
-    {
-      label: 'Metanet Explorer for Android',
-      description: 'Android wallet browser for Metanet apps, identity, and micropayments.',
-      href: METANET_EXPLORER_ANDROID_URL,
-      icon: 'phone'
-    },
-    {
-      label: 'BSV Browser',
-      description: 'Compatible BRC100 browser with built-in identity and micropayments.',
-      href: isAndroid ? BSV_BROWSER_ANDROID_URL : BSV_BROWSER_URL,
-      icon: isAndroid ? 'phone' : 'desktop'
-    }
-  ]
-  const desktopOptions: WalletOption[] = [
-    {
-      label: 'Get Metanet',
-      description: 'Download the Metanet wallet/client for this device, then open PaperTrade again.',
-      href: GET_METANET_DOWNLOADS_URL,
-      icon: 'desktop'
-    },
-    {
-      label: 'BSV Browser',
-      description: 'Use a BRC100-compatible browser for wallet login, identity, and page payments.',
-      href: BSV_BROWSER_URL,
-      icon: 'desktop'
-    }
-  ]
-  if (isIOS) return [mobileOptions[0], mobileOptions[2], desktopOptions[0]]
-  if (isAndroid) return [mobileOptions[2], mobileOptions[1], desktopOptions[0]]
-  return desktopOptions
-}
-
-function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet }: {
+function WalletHelp ({ message, inline = false, recovering = false, onUseStandardWallet }: {
   message: string
-  freePageUrl?: string
+  recovering?: boolean
   inline?: boolean
   onUseStandardWallet?: () => void
 }): JSX.Element | null {
@@ -1009,44 +954,24 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
       </button>
     )
   }
-  const options = platformWalletOptions()
   const hasWallet = hasResponsiveWallet()
   const externalMac = !hasWallet && usesExternalMacWallet()
-  const macSetup = externalMac && (
-    <>
-      <p>Allow PaperTrade to connect to apps on your Mac if the browser asks. If you previously blocked it, allow local network access for this site in your browser’s site settings.</p>
-      <p>In Metanet Client, choose <strong>Connect browser apps securely…</strong> from the app menu, then come back and select <strong>Check access</strong>.</p>
-    </>
-  )
-  const walletOptions = !hasWallet && (
-    <div className='wallet-options'>
-      {options.map(option => (
-        <a className='wallet-option' href={option.href} target='_blank' rel='noreferrer' key={option.label}>
-          {option.icon === 'phone' ? <Smartphone size={20} /> : <Monitor size={20} />}
-          <span>
-            <strong>{option.label}</strong>
-            <small>{option.description}</small>
-          </span>
-          <ExternalLink size={16} />
-        </a>
-      ))}
-    </div>
-  )
+  const macSetup = externalMac && <MacWalletSetup reader={inline} />
+  const walletOptions = !hasWallet && !recovering && <WalletDownloads device={window.navigator} />
   if (inline) {
     return (
       <details className='page-text'>
         <summary>Wallet help</summary>
-        <p>
-          {hasWallet
-            ? 'Sign in with the wallet profile you used for this page. If the wallet shows a request, review it there.'
-            : 'Open PaperTrade in a compatible wallet browser to check your page access.'}
-        </p>
+        <p>Already paid? Use the same browser and wallet profile you used for this page.</p>
         {macSetup}
+        {!hasWallet && !externalMac && !recovering && <p>First visit? Open your wallet or its browser to check access for free.</p>}
         {walletOptions}
         {onUseStandardWallet != null && (
-          <button className='button secondary' type='button' onClick={onUseStandardWallet}>Use standard wallet connection</button>
+          <>
+            <p>Already connected? You can ask your wallet to check access directly. This is free.</p>
+            <button className='button secondary' type='button' onClick={onUseStandardWallet}>Check with wallet</button>
+          </>
         )}
-        {freePageUrl != null && <Link className='button secondary' to={freePageUrl}><BookOpen size={18} /> Read page 1 free</Link>}
       </details>
     )
   }
@@ -1066,7 +991,6 @@ function WalletHelp ({ message, freePageUrl, inline = false, onUseStandardWallet
         {macSetup}
         {walletOptions}
         <div className='wallet-actions'>
-          {freePageUrl != null && <Link className='button secondary' to={freePageUrl}><BookOpen size={18} /> Read page 1 free</Link>}
           <button type='button' onClick={() => window.location.reload()}><RefreshCw size={18} /> Retry</button>
         </div>
         <p className='hint'>Diagnostic ID: {sessionId()}</p>
@@ -1604,7 +1528,7 @@ function Reader (): JSX.Element {
   const [imageUrl, setImageUrl] = useState<string | null>(null)
   const [message, setMessage] = useState('Loading page...')
   const [isLoading, setIsLoading] = useState(true)
-  const [readOnlyAccessCheck, setReadOnlyAccessCheck] = useState(true)
+  const [canLeaveReader, setCanLeaveReader] = useState(true)
   const [quotedPrice, setQuotedPrice] = useState<(PageOffer & QuotedPage) | null>(null)
   const [receipt, setReceipt] = useState('')
   const [paymentApproved, setPaymentApproved] = useState(false)
@@ -1793,7 +1717,9 @@ function Reader (): JSX.Element {
     setPaymentUnconfirmed(false)
     setCanRetryPayment(false)
     setReadOnlyWalletHelp(false)
-    setReadOnlyAccessCheck(!buying && retryOriginal !== true)
+    // Checking or delivering an existing receipt cannot start a new purchase.
+    // Leaving aborts the request and keeps unconfirmed evidence for next time.
+    setCanLeaveReader(!buying)
     setMessage(currentPage === 1 ? 'Loading page…' : buying ? 'Waiting for your wallet…' : retryOriginal === true ? 'Checking the original payment…' : 'Checking access…')
     setIsLoading(true)
     try {
@@ -1884,7 +1810,7 @@ function Reader (): JSX.Element {
       if (err instanceof Error && err.message === 'Timed out waiting for authenticated response.') {
         setReadOnlyWalletHelp(!pending)
         setMessage(pending
-          ? 'We couldn’t confirm access yet. Check the original payment before paying again.'
+          ? 'We couldn’t confirm access yet. Don’t pay again. Select Check access first.'
           : 'The wallet took too long to respond. Finish any open wallet request, then check access again.')
         postSignal('reader.paid_page_failed', usercomMetadata({ name: 'reader.paid_page_failed', surface: 'reader', tags: ['error'], context: { publicationId: id, pageNumber: currentPage, reason: 'wallet_response_timeout' } }))
         return
@@ -1953,19 +1879,18 @@ function Reader (): JSX.Element {
 
   const showAccessCheck = currentPage > 1 && imageUrl == null
   const readerStatus = paymentApproved ? 'Payment approved. Checking page access…' : message
-  const showStatus = readerStatus !== '' && (paymentApproved || readOnlyWalletHelp || !isWalletHelpMessage(readerStatus))
 
   return (
     <section className='reader'>
       <div className='reader-toolbar'>
-        <button type='button' disabled={isLoading && !readOnlyAccessCheck} onClick={() => { void navigate(`/read/${id}/${Math.max(1, currentPage - 1)}`) }}>Previous</button>
+        <button type='button' disabled={isLoading && !canLeaveReader} onClick={() => { void navigate(`/read/${id}/${Math.max(1, currentPage - 1)}`) }}>Previous</button>
         <span>Page {currentPage}</span>
         <button type='button' disabled={isLoading} onClick={() => { void navigate(`/read/${id}/${currentPage + 1}`) }}>Next</button>
       </div>
       {(showAccessCheck || (imageUrl != null && receipt !== '')) && (
         <ReaderAccess
           receipt={imageUrl != null ? receipt : undefined}
-          status={showStatus ? readerStatus : ''}
+          status={readerStatus}
           loading={isLoading}
           quote={quotedPrice}
           paymentUnconfirmed={paymentUnconfirmed}
@@ -1973,7 +1898,7 @@ function Reader (): JSX.Element {
           checkAccess={() => { void loadPage({ recheckIdentity: true }) }}
           reviewPurchase={() => { if (quotedPrice != null) void loadPage({ purchase: quotedPrice }) }}
           retryOriginal={() => { void loadPage({ retryOriginal: true }) }}
-          freePageUrl={readOnlyAccessCheck || !isLoading ? `/read/${id}/1` : undefined}
+          freePageUrl={canLeaveReader || !isLoading ? `/read/${id}/1` : undefined}
         />
       )}
       {imageUrl != null && (
@@ -1986,13 +1911,15 @@ function Reader (): JSX.Element {
         </div>
       )}
       {speechMessage !== '' && <p className='empty' role='status'>{speechMessage}</p>}
-      {!showAccessCheck && showStatus && <p className='empty' role='status'>{readerStatus}</p>}
-      <WalletHelp
-        message={message} freePageUrl={currentPage > 1 ? `/read/${id}/1` : undefined}
-        inline={readOnlyWalletHelp} onUseStandardWallet={readOnlyWalletHelp && !isLoading
-          ? () => { void loadPage({ standardWallet: true }) }
-          : undefined}
-      />
+      {!showAccessCheck && readerStatus !== '' && <p className='empty' role='status'>{readerStatus}</p>}
+      {readOnlyWalletHelp && (
+        <WalletHelp
+          message={message} inline recovering={paymentUnconfirmed}
+          onUseStandardWallet={!isLoading && !paymentUnconfirmed
+            ? () => { void loadPage({ standardWallet: true }) }
+            : undefined}
+        />
+      )}
       {imageUrl != null && <img className='page-image' src={imageUrl} alt={`Rendered page ${currentPage}`} />}
       {pageText !== '' && <details className='page-text'><summary>Accessible page text</summary><p>{pageText}</p></details>}
     </section>
@@ -2833,7 +2760,6 @@ function Admin ({ status, refreshStatus }: { status: Status | null, refreshStatu
 
 function About ({ status }: { status: Status | null }): JSX.Element {
   const appearance = appearanceFromStatus(status)
-  const walletOptions = platformWalletOptions()
   useEffect(() => {
     setClientMeta(`About ${appearance.serverName} | BSV per-page publishing`, appearance.metaDescription)
   }, [appearance.metaDescription, appearance.serverName])
@@ -2852,7 +2778,7 @@ function About ({ status }: { status: Status | null }): JSX.Element {
         <section className='tool-panel about-panel'>
           <BookOpen size={24} />
           <h2>For readers</h2>
-          <p>Start at the {appearance.newsstandLabel.toLowerCase()}, read page 1, then continue in a compatible wallet browser when a paid page asks for authentication and payment.</p>
+          <p>Read page 1 free. Check access with your wallet on later pages. You’ll see the price before deciding to pay.</p>
           <Link className='button' to='/'>Open {appearance.newsstandLabel.toLowerCase()}</Link>
         </section>
         <section className='tool-panel about-panel'>
@@ -2870,19 +2796,9 @@ function About ({ status }: { status: Status | null }): JSX.Element {
       </div>
 
       <section className='tool-panel publication-list'>
-        <h2>Compatible wallets</h2>
-        <div className='wallet-options'>
-          {walletOptions.map(option => (
-            <a className='wallet-option' href={option.href} target='_blank' rel='noreferrer' key={option.label}>
-              {option.icon === 'phone' ? <Smartphone size={20} /> : <Monitor size={20} />}
-              <span>
-                <strong>{option.label}</strong>
-                <small>{option.description}</small>
-              </span>
-              <ExternalLink size={16} />
-            </a>
-          ))}
-        </div>
+        <h2>Wallets for this device</h2>
+        <p>New purchases need a wallet that can keep the same profile selected through payment. If yours needs an update, you can still check access to pages you bought.</p>
+        <WalletDownloads device={window.navigator} />
       </section>
 
       <section className='tool-panel publication-list'>
@@ -2932,7 +2848,11 @@ function Help ({ status }: { status: Status | null }): JSX.Element {
         </section>
         <section className='faq-item'>
           <h2>Why do I need a wallet?</h2>
-          <p>A wallet handles identity, authentication, and payments. PaperTrade does not take custody of your wallet. On mobile, opening PaperTrade in a compatible wallet browser usually gives the smoothest reading flow.</p>
+          <p>Your wallet lets PaperTrade recognize pages you bought. Checking access is free. For a new purchase, review the total in your wallet. If asked to update, use the latest version so payment stays with the profile you chose.</p>
+        </section>
+        <section className='faq-item'>
+          <h2>What if I paid and the page didn’t open?</h2>
+          <p>Use the original browser and wallet profile. Select <strong>Check access</strong> for free. If offered, <strong>Retry original delivery</strong> uses the saved payment without a second charge. If the page stays locked, use Feedback for help. Don’t pay again.</p>
         </section>
         <section className='faq-item'>
           <h2>Are the library books real public-domain works?</h2>

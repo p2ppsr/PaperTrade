@@ -27,6 +27,14 @@ describe('reader payment review', () => {
     expect(html).not.toContain('Review purchase')
   })
 
+  it('keeps the free first page available while the original payment is unresolved', () => {
+    const html = render({ freePageUrl: '/read/fixture/1', paymentUnconfirmed: true })
+    expect(html).toContain('href="/read/fixture/1"')
+    expect(html).toContain('Read page 1 free</a>')
+    expect(html).not.toContain('Review purchase')
+    expect(html).not.toContain('Retry original delivery')
+  })
+
   it.each(['ttn', 'test', 'main'] as const)('announces the price and describes the review button on %s', chain => {
     const html = render({ quote: { sats: 25, chain, title: 'An <Essay> & Poems' } })
     const id = html.match(/<p id="([^"]+)" role="status"/)?.[1]
@@ -78,6 +86,9 @@ describe('reader payment review', () => {
     const recovery = render({ paymentUnconfirmed: true, canRetryPayment: true })
     expect(recovery).toContain('Retry original delivery</button>')
     expect(recovery).toContain('You won’t pay again.')
+    const hint = recovery.match(/<p id="([^"]+)">Retrying delivery/)?.[1]
+    expect(hint).toBeTruthy()
+    expect(recovery).toContain(`class="button secondary" type="button" aria-describedby="${hint ?? ''}">Retry original delivery`)
     expect(recovery).not.toContain('Review purchase')
   })
 })

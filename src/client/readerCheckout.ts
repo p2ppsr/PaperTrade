@@ -1,6 +1,7 @@
 import { AuthFetch, Transaction, Utils, type CreateActionOutput, type WalletInterface } from '@bsv/sdk'
 import { preparePaymentTransport, resolvePaymentTransportLimits } from '@bsv/sdk/auth/utils/paymentTransport'
 import { PAGE_ACCESS_DAYS } from '../shared/readerAccess'
+import { hasWalletActionEvidence } from './walletCompatibility'
 import type { ReaderChain } from './readerNetwork'
 import { isOriginalReaderPayment, type OriginalReaderPayment } from '../shared/originalReaderPayment'
 
@@ -245,7 +246,8 @@ export function readerCheckout (
         throw new Error('Couldn’t verify your wallet. Nothing was sent. Check access again.')
       }
       // A wallet bridge can return an error from a separate WebView JavaScript realm.
-      if (explicitWalletDenial(error)) {
+      if (explicitWalletDenial(error) && !hasWalletActionEvidence(error) &&
+          Object.getOwnPropertyDescriptor(error, 'retryable')?.value !== true) {
         await cancelPayment()
         throw new ReaderPaymentDeclinedError()
       }

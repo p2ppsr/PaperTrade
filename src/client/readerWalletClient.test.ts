@@ -1,4 +1,4 @@
-import { HTTPWalletJSON, PrivateKey } from '@bsv/sdk'
+import { HTTPWalletJSON, HTTPWalletWire, PrivateKey, WalletWireTransceiver } from '@bsv/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bindReaderPurchase, DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
 import { readerCheckout } from './readerCheckout'
@@ -92,7 +92,7 @@ describe('PaperTrade desktop wallet transport', () => {
       }, { status: 503 }))
       .mockResolvedValueOnce(Response.json({ network: 'mainnet' }))
     const client = new ReaderWalletClient(new HTTPWalletJSON('papertrade.example', 'https://localhost:2121', request), 'papertrade.example')
-    await expect(client.getNetwork({})).rejects.toThrow(/Sign in to Metanet Client.*check access.*free/)
+    await expect(client.getNetwork({})).rejects.toThrow(/Sign in to your wallet.*check access.*free.*same profile/)
     expect(request).toHaveBeenCalledOnce()
     await expect(client.getNetwork({})).resolves.toEqual({ network: 'mainnet' })
     expect(request.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('https://localhost:2121/getNetwork'))
@@ -127,8 +127,44 @@ describe('PaperTrade desktop wallet transport', () => {
     else await expect(result).rejects.not.toMatchObject({ code: 'ERR_PERMISSION_DENIED' })
   })
 
-  it('retains the original purchase when an HTTP denial is retryable or cannot be inspected', async () => {
-    for (const body of [{ ...denial, retryable: true }, { ...denial, extra: 'x'.repeat(4096) }]) {
+  it.each(['secure-json-api', 'json-api', 'Cicada'] as const)('checks the session-bound %s response before the SDK can discard mixed evidence', async route => {
+    const identityKey = PrivateKey.fromRandom().toPublicKey().toString()
+    const origin = route === 'secure-json-api' ? 'https://localhost:2121' : 'http://localhost:3321'
+    const cases = [
+      { ...denial, txid: 'b'.repeat(64) },
+      { ...denial, message: 'blocked, seekPermission=false', retryable: true },
+      { isError: true, code: 7, totalSatoshisNeeded: 30, moreSatoshisNeeded: 5, txid: 'b'.repeat(64) },
+      denial
+    ]
+    for (const body of cases) {
+      const request = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({
+          protocol: 'brc100-wallet-session-v1', identityKey, network: 'testnet', sessionToken: 'a'.repeat(64), expiresAt: Date.now() + 30000
+        }))
+        .mockResolvedValueOnce(Response.json(body, { status: 400 }))
+      const bridge = route === 'Cicada'
+        ? new WalletWireTransceiver(new HTTPWalletWire('papertrade.example', 'http://localhost:3301', request))
+        : new HTTPWalletJSON('papertrade.example', origin, request)
+      const bound = await bindReaderPurchase(new ReaderWalletClient(bridge, 'papertrade.example'), identityKey, 'testnet')
+      const cancel = vi.fn()
+      const checkout = readerCheckout(25, 2, new AbortController().signal, () => 'saved-original', cancel)(bound.createAction.bind(bound))
+      const action = { description: 'Unlock page 2', outputs: [{ satoshis: 25, lockingScript: '51', outputDescription: 'Page 2' }] }
+      await expect(checkout(action)).rejects.toThrow(body === denial ? 'Purchase canceled' : 'Check access for the original payment')
+      expect(cancel).toHaveBeenCalledTimes(body === denial ? 1 : 0)
+      await expect(checkout(action)).rejects.toThrow('already has a payment request')
+      expect(request.mock.calls.map(([url]) => url)).toEqual([origin + '/walletSession', origin + '/createAction'])
+    }
+  })
+
+  it('retains the original purchase when an HTTP error is ambiguous', async () => {
+    for (const body of [
+      { ...denial, retryable: true },
+      { ...denial, extra: 'x'.repeat(4096) },
+      { ...denial, txid: 'b'.repeat(64) },
+      { ...denial, tx: [1] },
+      { ...denial, signableTransaction: {} },
+      { isError: true, code: 7, totalSatoshisNeeded: 30, moreSatoshisNeeded: 5, txid: 'b'.repeat(64) }
+    ]) {
       const request: typeof fetch = async () => Response.json(body, { status: 400 })
       const client = new ReaderWalletClient(new HTTPWalletJSON('papertrade.example', 'https://localhost:2121', request), 'papertrade.example')
       const cancel = vi.fn()

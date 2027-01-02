@@ -34,8 +34,15 @@ Open the live server and read page 1 of any public-domain work:
 
 <https://papertrade.metanet.app>
 
-Paid pages require a compatible BRC100 wallet browser or wallet bridge. The app
-links to wallet setup from protected flows when one is not available.
+Checking access uses a BRC100 wallet browser or desktop bridge. A new payment
+also needs wallet session support (`bindSession`) to keep the reviewed profile
+and network bound through payment. If the wallet needs an update, page 1,
+access checks and original payment recovery remain available.
+
+On a Mac, open Peacock Wallet or Metanet Client. If the browser cannot reach
+your wallet, choose **Connect browser apps securely…** in the wallet’s app
+menu and review the local connection request. Check this site’s local network
+permission in your browser. Return to the reader and select **Check access**.
 
 PaperTrade checks whether your wallet already has access when you open a paid
 page. **Check access** retries the free lookup after a wallet restart or a lost

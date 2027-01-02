@@ -1,10 +1,12 @@
-import { HTTPWalletJSON, WalletClient, WalletSessionUnsupportedError } from '@bsv/sdk'
+import { HTTPWalletJSON, HTTPWalletWire, WalletClient, WalletSessionUnsupportedError, WalletWireTransceiver } from '@bsv/sdk'
+import { hasWalletActionEvidence } from './walletCompatibility'
 
 const LOCAL_WALLET = 'https://localhost:2121'
+const LOCAL_JSON = 'http://localhost:3321'
 const DESKTOP_CONNECTION_TIMEOUT_MS = 20_000
 const MAX_WALLET_ERROR_BODY = 4096
 const READER_ACCESS_REQUESTS = new Set(['getNetwork', 'getHeaderForHeight', 'getPublicKey', 'createSignature']
-  .map(method => `${LOCAL_WALLET}/${method}`))
+  .flatMap(method => [`${LOCAL_WALLET}/${method}`, `${LOCAL_JSON}/${method}`]))
 
 // Bind only new purchases. Checking access and recovering a previous purchase
 // never require permission for a new spend.
@@ -27,7 +29,7 @@ export async function bindReaderPurchase (
 export class DesktopWalletUnavailable extends Error {
   constructor (readonly signedOut: boolean) {
     super(signedOut
-      ? 'Sign in to Metanet Client, then check access for free. If you already paid, use the same profile.'
+      ? 'Sign in to your wallet, then check access for free. If you already paid, use the same profile.'
       : 'Please wait for your wallet to open, then check access again for free.')
   }
 }
@@ -70,7 +72,7 @@ function isExplicitDesktopDenial (body: Record<string, unknown> | undefined): bo
 }
 
 export class ReaderWalletClient extends WalletClient {
-  private desktopTransport?: HTTPWalletJSON
+  private desktopTransport?: HTTPWalletJSON | HTTPWalletWire
 
   async connectDesktopWallet (signal: AbortSignal): Promise<void> {
     if (this.substrate !== 'auto') return
@@ -98,8 +100,10 @@ export class ReaderWalletClient extends WalletClient {
 
   override async connectToSubstrate (): Promise<void> {
     await super.connectToSubstrate()
-    const transport = this.substrate
-    if (!(transport instanceof HTTPWalletJSON) || transport.baseUrl !== LOCAL_WALLET || transport === this.desktopTransport) return
+    // SDK 4.6 binds Cicada payments through the JSON bridge on port 3321.
+    // Inspect the HTTP response before bindSession captures the fetch function.
+    const transport = this.substrate instanceof WalletWireTransceiver ? this.substrate.wire : this.substrate
+    if (!(transport instanceof HTTPWalletJSON || transport instanceof HTTPWalletWire) || transport === this.desktopTransport) return
     this.desktopTransport = transport
     const fetchWallet = transport.httpClient
     transport.httpClient = async (input, init) => {
@@ -112,15 +116,17 @@ export class ReaderWalletClient extends WalletClient {
         void response.body?.cancel().catch(() => {})
         throw new DesktopWalletUnavailable(body?.code === 'WALLET_NOT_AUTHENTICATED')
       }
-      if (input === `${LOCAL_WALLET}/createAction` && response.status === 400) {
+      if ((input === `${LOCAL_WALLET}/createAction` || input === `${LOCAL_JSON}/createAction`) && response.status === 400) {
         const body = await desktopErrorBody(response)
-        if (isExplicitDesktopDenial(body)) {
+        const code: unknown = body?.code
+        const mixed = hasWalletActionEvidence(body) && (code === 'ERR_PERMISSION_DENIED' || code === 7)
+        if (!mixed && isExplicitDesktopDenial(body)) {
           void response.body?.cancel().catch(() => {})
           throw Object.assign(new Error('The user has denied the request for permission.'), { code: 'ERR_PERMISSION_DENIED' })
         }
         // SDK 4.6 preserves plain HTTP error codes. A retryable or unreadable
         // denial is not proof that no payment was created: keep its checkpoint.
-        if (body == null || Object.getOwnPropertyDescriptor(body, 'code')?.value === 'ERR_PERMISSION_DENIED') {
+        if (mixed || body == null || code === 'ERR_PERMISSION_DENIED') {
           void response.body?.cancel().catch(() => {})
           throw new Error('The wallet did not confirm this payment. Check access for the original payment before trying again.')
         }

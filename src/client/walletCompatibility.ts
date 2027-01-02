@@ -1,5 +1,13 @@
 export type WalletTelemetrySeverity = 'info' | 'warn' | 'error'
 
+// The transport can discard transaction fields when it turns a response into
+// an Error. Even a partial result makes a simultaneous denial ambiguous.
+export function hasWalletActionEvidence (value: unknown): boolean {
+  return value != null && typeof value === 'object' &&
+    ['txid', 'tx', 'signableTransaction', 'sendWithResults', 'reviewActionResults', 'noSendChange']
+      .some(field => Object.hasOwn(value, field))
+}
+
 function numericObjectBytes (value: unknown): number[] | undefined {
   if (value == null || typeof value !== 'object' || Array.isArray(value) || value instanceof Uint8Array) return undefined
 
