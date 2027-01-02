@@ -36,7 +36,7 @@ import {
 } from './readerSpeech'
 import { shouldShowAdminNavigation } from './navigation'
 import { assertPaperTradeWalletNetwork, checkReaderNetwork, readPaperTradeServerChain, readPaperTradeServerNetwork, readerWalletIsSwitchingProfiles, readerWalletNeedsSignIn, type ReaderChain } from './readerNetwork'
-import { clearReaderSession, dispatchReaderAction, readerAccessSession, readerAccessWasDeclined, readerAuthFetch, readerCheckout, ReaderPaymentDeclinedError, ReaderReceiptDeclinedError, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
+import { clearReaderSession, dispatchReaderAction, readerAccessSession, readerAuthFetch, readerCheckFailure, readerCheckout, ReaderPaymentDeclinedError, ReaderReceiptDeclinedError, restoreReaderPaymentHeader, retryReaderPayment } from './readerCheckout'
 import { clearReaderVisit, currentReaderVisit, fetchReaderVisitPage, startReaderVisit, WALLET_CONTEXT_CHANGED } from './readerAccess'
 import { bindReaderPurchase, DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
 import {
@@ -1767,7 +1767,10 @@ function Reader (): JSX.Element {
       if (currentPage === 1) rememberReaderPageImage(id, currentPage, image)
       await renderImage(image, false)
     } catch (err) {
-      if (signal.aborted || (!buying && isAbortError(err))) return
+      // Leaving the page aborts our controller. A wallet can cancel its own
+      // prompt while the reader is still here and needs a way forward.
+      const checkingAccess = currentPage > 1 && !buying && retryOriginal !== true
+      if (signal.aborted || (!checkingAccess && !buying && isAbortError(err))) return
       setPaymentApproved(false)
       if (err instanceof ReaderPaymentDeclinedError) {
         setMessage(err.message)
@@ -1807,6 +1810,18 @@ function Reader (): JSX.Element {
         return
       }
       setCanRetryPayment(canRecoverOriginal())
+      const checkFailure = checkingAccess ? readerCheckFailure(err, pending) : undefined
+      if (checkFailure != null) {
+        setReadOnlyWalletHelp(true)
+        setMessage(checkFailure.message)
+        postSignal('reader.paid_page_failed', usercomMetadata({
+          name: 'reader.paid_page_failed',
+          surface: 'reader',
+          tags: ['access:checking', `status:${checkFailure.reason}`],
+          context: { publicationId: id, pageNumber: currentPage, reason: checkFailure.reason, pending }
+        }))
+        return
+      }
       if (err instanceof Error && err.message === 'Timed out waiting for authenticated response.') {
         setReadOnlyWalletHelp(!pending)
         setMessage(pending
@@ -1819,15 +1834,12 @@ function Reader (): JSX.Element {
       const nextMessage = profileSwitch
         ? 'Your wallet is getting ready. Checking access is free.'
         : friendlyErrorMessage(err, 'Unable to load page')
-      const declined = !buying && readerAccessWasDeclined(err)
-      const helpInline = currentPage > 1 && (declined || isWalletHelpMessage(nextMessage))
+      const helpInline = currentPage > 1 && isWalletHelpMessage(nextMessage)
       setReadOnlyWalletHelp(helpInline)
       if (helpInline) {
-        setMessage(declined
-          ? 'Reading access was declined. You can check again for free.'
-          : pending
-            ? 'We couldn’t confirm access yet.'
-            : 'We couldn’t check access. Try again when your wallet is ready. Checking is free.')
+        setMessage(pending
+          ? 'We couldn’t confirm access yet.'
+          : 'We couldn’t check access. Try again when your wallet is ready. Checking is free.')
       } else {
         setMessage(profileSwitch || !pending ? nextMessage : 'We couldn’t confirm access yet.')
       }

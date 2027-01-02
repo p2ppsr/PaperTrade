@@ -72,6 +72,32 @@ export function readerAccessWasDeclined (error: unknown): boolean {
   return typeof message === 'string' && /^the user has denied the request for permission\.?$/i.test(message.trim())
 }
 
+// Only for free access checks. Wallet Wire can return the same unknown error
+// for a declined permission and an unrelated failure. Neither settles a payment.
+export function readerCheckFailure (error: unknown, pending: boolean): { reason: string, message: string } | undefined {
+  const field = (key: string): unknown => error != null && typeof error === 'object'
+    ? Object.getOwnPropertyDescriptor(error, key)?.value
+    : undefined
+  const text = typeof error === 'string' ? error : field('message')
+  const result = (reason: string, message: string): { reason: string, message: string } => ({
+    reason,
+    message: pending ? 'We couldn’t confirm access yet. Don’t pay again.' : message
+  })
+  if (readerAccessWasDeclined(error)) {
+    return result('access_not_granted', 'Reading access wasn’t granted. You can check again for free.')
+  }
+  if (text === 'Wallet operation failed' || field('name') === 'AbortError' || (error instanceof DOMException && error.name === 'AbortError')) {
+    return result('access_incomplete', 'The access check didn’t finish. You can check again for free.')
+  }
+  if (typeof text !== 'string') return
+  if (/^no wallet available\b/i.test(text)) {
+    return result('wallet_unavailable', 'Couldn’t connect to your wallet. Open it and finish any browser prompt, then check again for free.')
+  }
+  if (text === 'Timed out waiting for authenticated response.' || /^(?:React Native |XDM )?wallet (?:request |response |connection )?timed out\.?$/i.test(text)) {
+    return result('wallet_response_timeout', 'Your wallet took too long to respond. Finish any open wallet request, then check again for free.')
+  }
+}
+
 interface ReaderScope {
   chain: ReaderChain
   profile: string

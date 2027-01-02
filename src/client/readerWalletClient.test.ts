@@ -1,13 +1,25 @@
 import { HTTPWalletJSON, HTTPWalletWire, PrivateKey, WalletWireTransceiver } from '@bsv/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bindReaderPurchase, DesktopWalletUnavailable, ReaderWalletClient } from './readerWalletClient'
-import { readerCheckout } from './readerCheckout'
+import { readerCheckFailure, readerCheckout } from './readerCheckout'
 
 describe('PaperTrade desktop wallet transport', () => {
   const denial = { code: 'ERR_PERMISSION_DENIED', message: 'The user has denied the request for permission.' }
 
   afterEach(() => {
     vi.unstubAllGlobals()
+  })
+
+  it.each([denial.message, 'Permission session ended.'])('reports ungranted reading access without inferring a cancellation from %s', async message => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ...denial, message }, { status: 400 }))
+    const bridge = new HTTPWalletJSON('papertrade.example', 'https://localhost:2121', request)
+    const client = new ReaderWalletClient(bridge, 'papertrade.example')
+    const error = await client.getPublicKey({ identityKey: true }).catch((error: unknown) => error)
+    expect(error).toMatchObject({ code: denial.code })
+    expect(readerCheckFailure(error, false)).toEqual({
+      reason: 'access_not_granted', message: 'Reading access wasn’t granted. You can check again for free.'
+    })
+    expect(request.mock.calls.map(([url]) => url)).toEqual(['https://localhost:2121/getPublicKey'])
   })
 
   it('binds the SDK spend to the reviewed profile across the HTTP bridge', async () => {
